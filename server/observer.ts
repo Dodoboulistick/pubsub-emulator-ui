@@ -1,16 +1,25 @@
 import { EventEmitter } from 'node:events';
 import type { ConnectionStatus, LiveEvents, MessageDto, Snapshot, TopicDto } from '../shared/types.ts';
 import type { Config } from './config.ts';
-import { type Gateway, type ReceivedMessage, type TapStream, tapName } from './gateway.ts';
+import {
+  type Gateway,
+  isTap,
+  type ListedSubscription,
+  type ReceivedMessage,
+  type TapStream,
+  tapName,
+} from './gateway.ts';
+import { StatsAggregator } from './stats.ts';
 import { type MessageStore, toDto } from './store.ts';
 
 const DEFAULT_POLL_MS = 1000;
+const DEFAULT_STATS_MS = 1000;
 const FLUSH_MS = 50;
 const SNAPSHOT_PER_TOPIC = 200;
 const SEEN_LIMIT = 10_000;
 const CLOSE_TIMEOUT_MS = 1500;
 
-type Listed = { id: string; topicId: string | null };
+type Listed = ListedSubscription;
 
 /**
  * One topic's tap. The seen-ID set lives and dies with the handle: emulator message IDs are small
@@ -47,6 +56,11 @@ async function closeStream(h: Handle): Promise<void> {
 export class Observer extends EventEmitter {
   #gateway: Gateway;
   #store: MessageStore;
+  #stats = new StatsAggregator();
+  #startedAt = new Date().toISOString();
+  #subscriptionCount = 0;
+  #statsTimer: NodeJS.Timeout | undefined;
+  #statsMs: number;
   #handles = new Map<string, Handle>();
   #status: ConnectionStatus;
   #topics: TopicDto[] = [];
@@ -62,30 +76,42 @@ export class Observer extends EventEmitter {
     gateway: Gateway,
     store: MessageStore,
     config: Pick<Config, 'emulatorHost' | 'projectId'>,
-    options: { pollMs?: number } = {},
+    options: { pollMs?: number; statsMs?: number } = {},
   ) {
     super();
     this.#gateway = gateway;
     this.#store = store;
     this.#pollMs = options.pollMs ?? DEFAULT_POLL_MS;
+    this.#statsMs = options.statsMs ?? DEFAULT_STATS_MS;
     this.#status = { state: 'waiting', emulatorHost: config.emulatorHost, projectId: config.projectId };
   }
 
   start(): void {
     this.#stopped = false;
     this.#schedule(0);
+    clearInterval(this.#statsTimer);
+    this.#statsTimer = setInterval(() => {
+      this.emit('stats', this.#stats.snapshot(this.#subscriptionCount) satisfies LiveEvents['stats']);
+    }, this.#statsMs);
   }
 
   snapshot(): Snapshot {
     const messages = this.#topics.flatMap((t) => this.#store.tail(t.id, SNAPSHOT_PER_TOPIC).map(toDto));
     messages.sort((a, b) => a.seq - b.seq);
-    return { status: this.#status, topics: this.#topics, messages };
+    return {
+      startedAt: this.#startedAt,
+      status: this.#status,
+      topics: this.#topics,
+      messages,
+      stats: this.#stats.snapshot(this.#subscriptionCount),
+    };
   }
 
   /** Ends the loop, waits for a running reconcile, closes the streams, then deletes every tap. */
   async stop(): Promise<void> {
     this.#stopped = true;
     clearTimeout(this.#pollTimer);
+    clearInterval(this.#statsTimer);
     await this.#running;
     clearTimeout(this.#flushTimer);
     const handles = [...this.#handles.values()];
@@ -105,9 +131,12 @@ export class Observer extends EventEmitter {
 
   async #tick(): Promise<void> {
     let topicIds: string[];
-    let taps: Listed[];
+    let listed: Listed[];
     try {
-      [topicIds, taps] = await Promise.all([this.#gateway.listTopicIds(), this.#gateway.listTaps()]);
+      [topicIds, listed] = await Promise.all([
+        this.#gateway.listTopicIds(),
+        this.#gateway.listSubscriptions(),
+      ]);
     } catch {
       await this.#enterWaiting();
       return;
@@ -115,6 +144,9 @@ export class Observer extends EventEmitter {
     if (this.#stopped) return;
     this.#outageLogged = false;
     this.#setStatus('connected');
+    // The app's own taps are not the user's subscriptions and are never counted as such.
+    const taps = listed.filter((s) => isTap(s.id));
+    this.#subscriptionCount = listed.length - taps.length;
     await this.#reconcile(topicIds, taps);
   }
 
@@ -152,6 +184,7 @@ export class Observer extends EventEmitter {
           await closeStream(h);
           await this.#gateway.deleteTap(h.tapId);
           this.#store.drop(h.topicId);
+          this.#stats.drop(h.topicId);
         }),
       );
     }
@@ -237,6 +270,7 @@ export class Observer extends EventEmitter {
       attributes: m.attributes,
       data: m.data,
     });
+    this.#stats.record(h.topicId);
     this.#pending.push(toDto(stored));
     this.#flushTimer ??= setTimeout(() => this.#flush(), FLUSH_MS);
   }

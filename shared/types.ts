@@ -20,10 +20,26 @@ export type MessageDto = {
   truncated: boolean;
 };
 
+export type TopicStatsDto = { id: string; total: number; rate: number; buckets: number[] };
+
+export type StatsDto = {
+  /** Server time of this sample; the last bucket is the last completed second before it. */
+  at: string;
+  subscriptionCount: number;
+  observed: number;
+  rate: number;
+  /** 60 one-second counts, oldest first. */
+  buckets: number[];
+  topics: TopicStatsDto[];
+};
+
 export type Snapshot = {
+  /** When this server process started; a different value means a new server with new seq numbers. */
+  startedAt: string;
   status: ConnectionStatus;
   topics: TopicDto[];
   messages: MessageDto[];
+  stats: StatsDto;
 };
 
 export type LiveEvents = {
@@ -31,4 +47,5 @@ export type LiveEvents = {
   status: ConnectionStatus;
   topics: TopicDto[];
   messages: MessageDto[];
+  stats: StatsDto;
 };

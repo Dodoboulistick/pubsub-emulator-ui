@@ -4,6 +4,24 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Pub/Sub Emulator UI</title>
+    <script>
+      // Applies the saved theme before first paint, so a reload never flashes the wrong one.
+      (() => {
+        var p = null;
+        try {
+          p = localStorage.getItem('pubsub-ui-theme');
+        } catch {}
+        var dark = p === 'dark';
+        if (p !== 'dark' && p !== 'light') {
+          try {
+            dark = matchMedia('(prefers-color-scheme: dark)').matches;
+          } catch {}
+        }
+        var root = document.documentElement;
+        if (dark) root.classList.add('dark');
+        root.style.colorScheme = dark ? 'dark' : 'light';
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

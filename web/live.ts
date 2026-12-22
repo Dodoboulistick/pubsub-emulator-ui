@@ -1,5 +1,5 @@
-import { useEffect, useReducer } from 'react';
-import type { ConnectionStatus, LiveEvents, MessageDto, TopicDto } from '../shared/types.ts';
+import { create } from 'zustand';
+import type { ConnectionStatus, LiveEvents, MessageDto, StatsDto, TopicDto } from '../shared/types.ts';
 
 /** Messages kept in the browser per topic. */
 export const MAX_PER_TOPIC = 500;
@@ -7,10 +7,14 @@ export const MAX_PER_TOPIC = 500;
 export type LiveState = {
   /** False between a stream error and the next snapshot. */
   reachable: boolean;
+  /** The server process these numbers come from; null until the first snapshot. */
+  startedAt: string | null;
   status: ConnectionStatus | null;
   topics: TopicDto[];
   /** Per topic, ascending by seq, at most MAX_PER_TOPIC. */
   messages: Record<string, MessageDto[]>;
+  /** Null until the first snapshot. */
+  stats: StatsDto | null;
 };
 
 export type LiveAction =
@@ -18,9 +22,17 @@ export type LiveAction =
   | { type: 'status'; status: LiveEvents['status'] }
   | { type: 'topics'; topics: LiveEvents['topics'] }
   | { type: 'messages'; messages: LiveEvents['messages'] }
+  | { type: 'stats'; stats: LiveEvents['stats'] }
   | { type: 'unreachable' };
 
-export const initialLive: LiveState = { reachable: true, status: null, topics: [], messages: {} };
+export const initialLive: LiveState = {
+  reachable: true,
+  startedAt: null,
+  status: null,
+  topics: [],
+  messages: {},
+  stats: null,
+};
 
 function cap(list: MessageDto[]): MessageDto[] {
   return list.length > MAX_PER_TOPIC ? list.slice(list.length - MAX_PER_TOPIC) : list;
@@ -43,10 +55,14 @@ export function reduceLive(state: LiveState, action: LiveAction): LiveState {
     case 'snapshot':
       return {
         reachable: true,
+        startedAt: action.snapshot.startedAt,
         status: action.snapshot.status,
         topics: action.snapshot.topics,
         messages: group(action.snapshot.messages),
+        stats: action.snapshot.stats,
       };
+    case 'stats':
+      return { ...state, stats: action.stats };
     case 'status':
       return { ...state, status: action.status };
     case 'topics': {
@@ -77,21 +93,48 @@ export function reduceLive(state: LiveState, action: LiveAction): LiveState {
   }
 }
 
-/** One EventSource for the page; the browser reconnects it by itself. */
-export function useLive(): LiveState {
-  const [state, dispatch] = useReducer(reduceLive, initialLive);
+/** The page's live state. Components subscribe with narrow selectors: `useLive((s) => s.stats)`. */
+export const useLive = create<LiveState>(() => initialLive);
 
-  useEffect(() => {
-    const es = new EventSource('/api/events');
+function apply(action: LiveAction): void {
+  useLive.setState((state) => reduceLive(state, action));
+}
+
+const REOPEN_MS = 2000;
+
+/**
+ * Opens the page's single EventSource, feeds the store, and returns a function that closes it.
+ * A browser stops retrying when the stream answers with an error status (the Vite proxy does that
+ * while the API restarts), so a CLOSED stream is replaced by a new one after a short pause.
+ */
+export function connectLive(): () => void {
+  let es: EventSource | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+
+  const open = () => {
+    const source = new EventSource('/api/events');
+    es = source;
     const on = <K extends keyof LiveEvents>(name: K, make: (payload: LiveEvents[K]) => LiveAction) =>
-      es.addEventListener(name, (e) => dispatch(make(JSON.parse((e as MessageEvent<string>).data))));
+      source.addEventListener(name, (e) => apply(make(JSON.parse((e as MessageEvent<string>).data))));
     on('snapshot', (snapshot) => ({ type: 'snapshot', snapshot }));
     on('status', (status) => ({ type: 'status', status }));
     on('topics', (topics) => ({ type: 'topics', topics }));
     on('messages', (messages) => ({ type: 'messages', messages }));
-    es.onerror = () => dispatch({ type: 'unreachable' });
-    return () => es.close();
-  }, []);
+    on('stats', (stats) => ({ type: 'stats', stats }));
+    source.onerror = () => {
+      apply({ type: 'unreachable' });
+      if (source.readyState === EventSource.CLOSED && !stopped) {
+        source.close();
+        timer = setTimeout(open, REOPEN_MS);
+      }
+    };
+  };
+  open();
 
-  return state;
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+    es?.close();
+  };
 }

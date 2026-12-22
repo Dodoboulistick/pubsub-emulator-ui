@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import type { ConnectionStatus, MessageDto, TopicDto } from '../shared/types.ts';
+import type { ConnectionStatus, MessageDto, Snapshot, StatsDto, TopicDto } from '../shared/types.ts';
 import { initialLive, type LiveState, MAX_PER_TOPIC, reduceLive } from '../web/live.ts';
 
 const status: ConnectionStatus = { state: 'connected', emulatorHost: 'localhost:8085', projectId: 'p' };
@@ -18,15 +18,34 @@ const msg = (seq: number, topicId = 'a'): MessageDto => ({
   truncated: false,
 });
 
+const stats = (observed = 0): StatsDto => ({
+  at: '2026-12-22T10:00:00.000Z',
+  subscriptionCount: 0,
+  observed,
+  rate: 0,
+  buckets: new Array<number>(60).fill(0),
+  topics: [],
+});
+const snap = (over: Partial<Snapshot> & Pick<Snapshot, 'messages'>): Snapshot => ({
+  startedAt: '2026-12-22T09:00:00.000Z',
+  status,
+  topics: [topic('a'), topic('b')],
+  stats: stats(),
+  ...over,
+});
 const snapshot = (messages: MessageDto[], topics = [topic('a'), topic('b')]) =>
-  reduceLive(initialLive, { type: 'snapshot', snapshot: { status, topics, messages } });
+  reduceLive(initialLive, { type: 'snapshot', snapshot: snap({ messages, topics }) });
 
 describe('reduceLive', () => {
   test('a snapshot replaces everything', () => {
     const before: LiveState = snapshot([msg(1), msg(2, 'b')]);
     const after = reduceLive(before, {
       type: 'snapshot',
-      snapshot: { status: { ...status, state: 'waiting' }, topics: [topic('c')], messages: [msg(9, 'c')] },
+      snapshot: snap({
+        status: { ...status, state: 'waiting' },
+        topics: [topic('c')],
+        messages: [msg(9, 'c')],
+      }),
     });
     expect(after.topics.map((t) => t.id)).toEqual(['c']);
     expect(after.messages).toEqual({ c: [msg(9, 'c')] });
@@ -71,7 +90,7 @@ describe('reduceLive', () => {
   test('a message for a topic named like an Object.prototype key is kept', () => {
     const s = reduceLive(initialLive, {
       type: 'snapshot',
-      snapshot: { status, topics: [topic('constructor')], messages: [msg(1, 'constructor')] },
+      snapshot: snap({ topics: [topic('constructor')], messages: [msg(1, 'constructor')] }),
     });
     const key = 'constructor';
     expect(s.messages[key]).toHaveLength(1);
@@ -89,7 +108,7 @@ describe('reduceLive', () => {
     expect(reduceLive(down, { type: 'unreachable' })).toBe(down);
     const up = reduceLive(down, {
       type: 'snapshot',
-      snapshot: { status, topics: [topic('a')], messages: [msg(1)] },
+      snapshot: snap({ topics: [topic('a')], messages: [msg(1)] }),
     });
     expect(up.reachable).toBe(true);
   });
@@ -98,6 +117,19 @@ describe('reduceLive', () => {
     const s = snapshot([msg(1)]);
     const next = reduceLive(s, { type: 'status', status: { ...status, state: 'waiting' } });
     expect(next.status?.state).toBe('waiting');
+    expect(next.messages).toBe(s.messages);
+    expect(next.topics).toBe(s.topics);
+  });
+
+  test('a snapshot carries startedAt and stats, and a stats event replaces only the stats', () => {
+    const s = reduceLive(initialLive, {
+      type: 'snapshot',
+      snapshot: snap({ messages: [msg(1)], stats: stats(5) }),
+    });
+    expect(s.startedAt).toBe('2026-12-22T09:00:00.000Z');
+    expect(s.stats?.observed).toBe(5);
+    const next = reduceLive(s, { type: 'stats', stats: stats(6) });
+    expect(next.stats?.observed).toBe(6);
     expect(next.messages).toBe(s.messages);
     expect(next.topics).toBe(s.topics);
   });

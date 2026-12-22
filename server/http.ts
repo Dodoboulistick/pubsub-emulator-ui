@@ -6,7 +6,7 @@ import { streamSSE } from 'hono/streaming';
 import type { LiveEvents } from '../shared/types.ts';
 import type { Observer } from './observer.ts';
 
-/** What the HTTP layer needs from the observer: a snapshot and its three events. */
+/** What the HTTP layer needs from the observer: a snapshot and its events. */
 export type LiveSource = Pick<Observer, 'snapshot' | 'on' | 'off'>;
 
 const ALLOWED_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -103,11 +103,13 @@ export function createHttpApp(observer: LiveSource, webRoot: string): Hono {
       const onStatus = (p: LiveEvents['status']) => send('status', p);
       const onTopics = (p: LiveEvents['topics']) => send('topics', p);
       const onMessages = (p: LiveEvents['messages']) => send('messages', p);
+      const onStats = (p: LiveEvents['stats']) => send('stats', p);
 
       // Subscribe before taking the snapshot so no message falls between the two.
       observer.on('status', onStatus);
       observer.on('topics', onTopics);
       observer.on('messages', onMessages);
+      observer.on('stats', onStats);
       const heartbeat = setInterval(() => {
         if (!writing && queue.length === 0) push({ heartbeat: true });
       }, HEARTBEAT_MS);
@@ -119,6 +121,7 @@ export function createHttpApp(observer: LiveSource, webRoot: string): Hono {
       observer.off('status', onStatus);
       observer.off('topics', onTopics);
       observer.off('messages', onMessages);
+      observer.off('stats', onStats);
     });
     // streamSSE sets plain "no-cache"; proxies must also leave the stream untouched.
     response.headers.set('Cache-Control', 'no-cache, no-transform');
@@ -133,5 +136,16 @@ export function createHttpApp(observer: LiveSource, webRoot: string): Hono {
     await next();
   });
   app.use('*', serveStatic({ root: webRoot }));
+  // A page route (/feed, /topics/orders.created) is answered by the page itself, so a reload or a shared
+  // link works. Never decided by file extension: topic names contain dots. The Host guard is above.
+  app.get(
+    '*',
+    (c, next) => {
+      const path = c.req.path;
+      if (path.startsWith('/api/') || path.startsWith('/assets/')) return c.notFound();
+      return next();
+    },
+    serveStatic({ root: webRoot, path: 'index.html' }),
+  );
   return app;
 }

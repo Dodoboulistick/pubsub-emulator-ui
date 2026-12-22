@@ -11,7 +11,8 @@
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
     "erasableSyntaxOnly": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "paths": { "@/*": ["./web/*"] }
   },
   "include": ["server", "shared", "web", "test", "vite.config.ts", "vitest.config.ts"]
 }

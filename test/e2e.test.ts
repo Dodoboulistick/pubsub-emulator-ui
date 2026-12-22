@@ -1,7 +1,7 @@
 import type { Message } from '@google-cloud/pubsub';
 import { afterAll, beforeAll, expect, test } from 'vitest';
 import { startApp } from '../server/app.ts';
-import type { MessageDto } from '../shared/types.ts';
+import type { MessageDto, StatsDto } from '../shared/types.ts';
 import { openEvents, startTarget, type Target, waitFor } from './helpers.ts';
 
 let target: Target;
@@ -78,6 +78,35 @@ test('a published message reaches the browser feed and the user subscription', a
   } finally {
     feed.close();
     await userSub.close();
+  }
+});
+
+test('a published message raises the stats counters, and the tap is not counted as a subscription', async () => {
+  const topic = target.admin.topic('orders');
+  const feed = await openEvents(`${app.url}/api/events`);
+  try {
+    const first = await waitFor(() => feed.events.find((e) => e.event === 'snapshot'), 2000, 'the snapshot');
+    const baseline = (first.data as { stats: StatsDto }).stats.observed;
+    await topic.publishMessage({ json: { stats: true } });
+
+    const stats = await waitFor(
+      () => {
+        for (const e of [...feed.events].reverse()) {
+          if (e.event !== 'stats') continue;
+          const s = e.data as StatsDto;
+          if (s.observed > baseline) return s;
+        }
+      },
+      4000,
+      'a stats event that counts the message',
+    );
+    expect(stats.observed).toBe(baseline + 1);
+    expect(stats.topics.find((t) => t.id === 'orders')?.total).toBe(baseline + 1);
+    // orders-worker counts, the app's own tap does not.
+    expect(stats.subscriptionCount).toBe(1);
+    expect(stats.buckets).toHaveLength(60);
+  } finally {
+    feed.close();
   }
 });
 

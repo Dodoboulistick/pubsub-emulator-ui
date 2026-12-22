@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { startApp } from '../server/app.ts';
-import { createGateway, TAP_PREFIX, tapName } from '../server/gateway.ts';
+import { createGateway, isTap, TAP_PREFIX, tapName } from '../server/gateway.ts';
 import type { ConnectionStatus, MessageDto, TopicDto } from '../shared/types.ts';
 import { startFakeEmulator } from './fake-emulator.ts';
 import { openEvents, startTarget, type Target, waitFor } from './helpers.ts';
@@ -191,7 +191,7 @@ describe.skipIf(realEmulator)('an emulator that comes and goes (fake only)', () 
 });
 
 describe('listing taps', () => {
-  test('listTaps follows every page and maps a deleted topic to null', async () => {
+  test('listSubscriptions follows every page, keeps user subscriptions and maps a deleted topic to null', async () => {
     const target = await startTarget();
     const gateway = createGateway({ projectId: target.projectId, emulatorHost: target.host });
     try {
@@ -202,14 +202,20 @@ describe('listing taps', () => {
       await target.admin.topic('user-topic').createSubscription('user-sub');
 
       await target.admin.topic('t000').delete();
-      const taps = await gateway.listTaps();
+      const listed = await gateway.listSubscriptions();
+      const taps = listed.filter((s) => isTap(s.id));
 
+      expect(listed).toHaveLength(131);
       expect(taps).toHaveLength(130);
       expect(taps.find((t) => t.id === tapName('t000'))?.topicId).toBeNull();
       expect(taps.find((t) => t.id === tapName('t129'))?.topicId).toBe('t129');
-      expect(taps.some((t) => t.id === 'user-sub')).toBe(false);
+      expect(listed.find((t) => t.id === 'user-sub')?.topicId).toBe('user-topic');
     } finally {
-      await Promise.all((await gateway.listTaps()).map((t) => gateway.deleteTap(t.id).catch(() => {})));
+      await Promise.all(
+        (await gateway.listSubscriptions())
+          .filter((t) => isTap(t.id))
+          .map((t) => gateway.deleteTap(t.id).catch(() => {})),
+      );
       await gateway.close();
       await target.stop();
     }

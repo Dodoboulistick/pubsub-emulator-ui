@@ -8,6 +8,7 @@ import {
 } from '../server/gateway.ts';
 import { Observer } from '../server/observer.ts';
 import { MessageStore } from '../server/store.ts';
+import type { StatsDto } from '../shared/types.ts';
 import { waitFor } from './helpers.ts';
 
 type Opened = { tapId: string; onMessage: (m: ReceivedMessage) => void; onError: (e: Error) => void };
@@ -20,7 +21,7 @@ function stubGateway(topicIds: string[]) {
     async listTopicIds() {
       return [...topicIds];
     },
-    async listTaps() {
+    async listSubscriptions() {
       return [...taps].map(([id, topicId]) => ({ id, topicId }));
     },
     async createTap(topicId) {
@@ -111,4 +112,32 @@ test('a tap pointing at a deleted topic is replaced and an orphan tap is deleted
   await waitFor(() => stub.opened.length === 1, 2000, 'the replaced tap');
   expect(stub.taps.get(tapName('orders'))).toBe('orders');
   expect(stub.taps.has(tapName('gone'))).toBe(false);
+});
+
+test('stats count each deduplicated message, leave taps out of the subscription count, and tick without a poll', async () => {
+  const stub = stubGateway(['orders']);
+  const baseList = stub.gateway.listSubscriptions;
+  stub.gateway.listSubscriptions = async () => [
+    ...(await baseList()),
+    { id: 'orders-worker', topicId: 'orders' },
+  ];
+  const store = new MessageStore({ maxMessages: 100, maxBytes: 1_000_000 });
+  observer = new Observer(stub.gateway, store, config, { pollMs: 20, statsMs: 25 });
+  const ticks: StatsDto[] = [];
+  observer.on('stats', (s: StatsDto) => ticks.push(s));
+  observer.start();
+  const tap = await waitFor(() => stub.opened[0], 2000, 'the tap to be opened');
+
+  tap.onMessage(message('1'));
+  tap.onMessage(message('1'));
+  tap.onMessage(message('2'));
+
+  const last = await waitFor(
+    () => ticks.find((t) => t.observed === 2 && t.subscriptionCount === 1),
+    2000,
+    'a stats tick with the counts',
+  );
+  expect(last.topics.find((t) => t.id === 'orders')?.total).toBe(2);
+  expect(observer.snapshot().stats.observed).toBe(2);
+  expect(Date.parse(observer.snapshot().startedAt)).not.toBeNaN();
 });

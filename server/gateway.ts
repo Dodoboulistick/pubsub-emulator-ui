@@ -17,15 +17,22 @@ export type ReceivedMessage = {
   data: Buffer;
 };
 
+export type ListedSubscription = { id: string; topicId: string | null };
+
 export type TapStream = { close(): Promise<void> };
 
 export interface Gateway {
   listTopicIds(): Promise<string[]>;
-  listTaps(): Promise<{ id: string; topicId: string | null }[]>;
+  /** Every subscription, the app's own taps included; tell them apart with isTap. */
+  listSubscriptions(): Promise<ListedSubscription[]>;
   createTap(topicId: string): Promise<void>;
   deleteTap(tapId: string): Promise<void>;
   openTap(tapId: string, onMessage: (m: ReceivedMessage) => void, onError: (e: Error) => void): TapStream;
   close(): Promise<void>;
+}
+
+export function isTap(id: string): boolean {
+  return id.startsWith(TAP_PREFIX);
 }
 
 export function tapName(topicId: string): string {
@@ -40,7 +47,7 @@ function lastSegment(name: string): string {
 }
 
 function assertTap(tapId: string): void {
-  if (!tapId.startsWith(TAP_PREFIX)) {
+  if (!isTap(tapId)) {
     throw new Error(`Refusing to touch subscription "${tapId}": not an app-owned tap`);
   }
 }
@@ -70,17 +77,13 @@ export function createGateway(opts: { projectId: string; emulatorHost: string })
       return topics.map((t) => lastSegment(t.name));
     },
 
-    async listTaps() {
+    async listSubscriptions() {
       const [subs] = await pubsub.getSubscriptions({ autoPaginate: true, gaxOpts: ADMIN });
-      const taps: { id: string; topicId: string | null }[] = [];
-      for (const s of subs) {
-        const id = lastSegment(s.name);
-        if (!id.startsWith(TAP_PREFIX)) continue;
+      return subs.map((s): ListedSubscription => {
         const topic = s.metadata?.topic;
         const topicId = topic && lastSegment(topic) !== DELETED_TOPIC ? lastSegment(topic) : null;
-        taps.push({ id, topicId });
-      }
-      return taps;
+        return { id: lastSegment(s.name), topicId };
+      });
     },
 
     async createTap(topicId) {

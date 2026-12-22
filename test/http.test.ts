@@ -1,6 +1,9 @@
 import { EventEmitter } from 'node:events';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { request as httpRequest, type Server } from 'node:http';
 import { connect } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { serve } from '@hono/node-server';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { startApp } from '../server/app.ts';
@@ -21,7 +24,7 @@ function raw(
       {
         hostname: u.hostname,
         port: u.port,
-        path: u.pathname,
+        path: u.pathname + u.search,
         method: opts.method ?? 'GET',
         headers: { ...(opts.host ? { host: opts.host } : {}), ...opts.headers },
       },
@@ -189,9 +192,18 @@ describe('stream health with a controlled source', () => {
     messages: MessageDto[] = [];
     snapshot(): Snapshot {
       return {
+        startedAt: '2026-12-22T10:00:00.000Z',
         status: { state: 'connected', emulatorHost: 'localhost:8085', projectId: 'p' },
         topics: [{ id: 't', observingSince: new Date().toISOString() }],
         messages: this.messages.slice(-2),
+        stats: {
+          at: new Date().toISOString(),
+          subscriptionCount: 0,
+          observed: 0,
+          rate: 0,
+          buckets: [],
+          topics: [],
+        },
       };
     }
     emitMessage(id: string, preview = ''): void {
@@ -275,5 +287,68 @@ describe('stream health with a controlled source', () => {
     expect(lastSnapshot).toContain('m-last');
     socket.destroy();
     await waitFor(() => source.listenerCount('messages') === 0, 3000, 'listeners to be removed');
+  });
+});
+
+describe('page routes', () => {
+  class Quiet extends EventEmitter {
+    snapshot(): Snapshot {
+      throw new Error('not used');
+    }
+  }
+  let dir: string;
+  let server: Server;
+  let base: string;
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'pubsub-ui-web-'));
+    mkdirSync(join(dir, 'assets'));
+    writeFileSync(join(dir, 'index.html'), '<!doctype html><div id="root"></div>');
+    writeFileSync(join(dir, 'assets', 'app.js'), 'console.log(1)');
+    const app = createHttpApp(new Quiet() as unknown as LiveSource, dir);
+    server = await new Promise<Server>((resolve) => {
+      const s = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' }, () => resolve(s as Server));
+    });
+    const addr = server.address();
+    base = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`;
+  });
+
+  afterAll(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((r) => server.close(() => r()));
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test.each(['/feed', '/topics/orders.created?q=a', '/topics/a%25b', '/topics'])(
+    'GET %s answers with the index page, so a reload or a shared link works',
+    async (path) => {
+      const res = await raw(`${base}${path}`);
+      expect(res.status).toBe(200);
+      expect(res.body).toContain('<div id="root">');
+    },
+  );
+
+  test('real files are still served as themselves', async () => {
+    const res = await raw(`${base}/assets/app.js`);
+    expect(res.status).toBe(200);
+    expect(res.body).toBe('console.log(1)');
+  });
+
+  test('an unknown API path and an unknown asset answer 404, not the page', async () => {
+    expect((await raw(`${base}/api/nope`)).status).toBe(404);
+    expect((await raw(`${base}/assets/nope.js`)).status).toBe(404);
+  });
+
+  test('POST to a page route answers 404', async () => {
+    const res = await raw(`${base}/feed`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
+    expect(res.status).toBe(404);
+  });
+
+  test('a foreign Host still gets 403 on a page route', async () => {
+    expect((await raw(`${base}/feed`, { host: 'evil.example' })).status).toBe(403);
   });
 });
