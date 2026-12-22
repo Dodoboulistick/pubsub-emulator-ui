@@ -45,6 +45,13 @@ export function toDto(m: StoredMessage): MessageDto {
 
 type TopicHistory = { items: StoredMessage[]; bytes: number };
 
+/** Retained size of a message: payload plus the UTF-8 length of every attribute key and value. */
+function sizeOf(m: Pick<StoredMessage, 'data' | 'attributes'>): number {
+  let n = m.data.length;
+  for (const [k, v] of Object.entries(m.attributes)) n += Buffer.byteLength(k) + Buffer.byteLength(v);
+  return n;
+}
+
 export class MessageStore {
   #topics = new Map<string, TopicHistory>();
   #seq = 0;
@@ -56,6 +63,7 @@ export class MessageStore {
     this.#maxBytes = limits.maxBytes;
   }
 
+  /** Returns the stored message even when it is too big to retain, so it can still be sent live. */
   append(msg: NewMessage): StoredMessage {
     const stored: StoredMessage = { ...msg, seq: ++this.#seq, receivedAt: new Date() };
     let h = this.#topics.get(msg.topicId);
@@ -64,11 +72,12 @@ export class MessageStore {
       this.#topics.set(msg.topicId, h);
     }
     h.items.push(stored);
-    h.bytes += stored.data.length;
-    // Always keep the newest message, even when it alone exceeds the byte cap.
-    while (h.items.length > 1 && (h.items.length > this.#maxMessages || h.bytes > this.#maxBytes)) {
+    h.bytes += sizeOf(stored);
+    // Both caps hold after every append; a message larger than maxBytes evicts itself.
+    while (h.items.length > this.#maxMessages || h.bytes > this.#maxBytes) {
       const old = h.items.shift();
-      if (old) h.bytes -= old.data.length;
+      if (!old) break;
+      h.bytes -= sizeOf(old);
     }
     return stored;
   }
@@ -81,5 +90,15 @@ export class MessageStore {
 
   topicIds(): string[] {
     return [...this.#topics.keys()];
+  }
+
+  /** Forget a topic's whole history, so short-lived topics do not accumulate memory. */
+  drop(topicId: string): void {
+    this.#topics.delete(topicId);
+  }
+
+  usage(topicId: string): { count: number; bytes: number } {
+    const h = this.#topics.get(topicId);
+    return { count: h?.items.length ?? 0, bytes: h?.bytes ?? 0 };
   }
 }

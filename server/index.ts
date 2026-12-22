@@ -28,8 +28,20 @@ console.log(
   `Pub/Sub UI ${app.url}  emulator ${config.emulatorHost}  project ${config.projectId} (from ${config.projectIdSource ?? 'default'})`,
 );
 
-for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-  process.once(signal, () => {
-    void app.stop().finally(() => process.exit(0));
-  });
+// concurrently and the terminal can both deliver a signal, so only the first one counts.
+const FORCE_EXIT_MS = 3000;
+let shuttingDown = false;
+
+function shutdown(): void {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  // An emulator that hangs must not hold Ctrl+C hostage.
+  setTimeout(() => process.exit(0), FORCE_EXIT_MS);
+  app
+    .stop()
+    .catch(() => {})
+    .finally(() => process.exit(0));
 }
+
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

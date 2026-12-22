@@ -34,10 +34,14 @@ export async function startApp(config: Config): Promise<{ url: string; stop(): P
   return {
     url: `http://127.0.0.1:${port}`,
     async stop() {
-      server.closeAllConnections();
-      await new Promise<void>((r) => server.close(() => r()));
+      // Taps first, while the emulator can still be asked to delete them.
       await observer.stop();
-      await gateway.close();
+      await gateway.close().catch(() => {});
+      // Open SSE streams would otherwise keep the HTTP server, and so the process, alive.
+      await new Promise<void>((r) => {
+        server.close(() => r());
+        server.closeAllConnections();
+      });
     },
   };
 }

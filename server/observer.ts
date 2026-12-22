@@ -4,11 +4,45 @@ import type { Config } from './config.ts';
 import { type Gateway, type ReceivedMessage, type TapStream, tapName } from './gateway.ts';
 import { type MessageStore, toDto } from './store.ts';
 
-const POLL_MS = 1000;
+const DEFAULT_POLL_MS = 1000;
 const FLUSH_MS = 50;
 const SNAPSHOT_PER_TOPIC = 200;
+const SEEN_LIMIT = 10_000;
+const CLOSE_TIMEOUT_MS = 1500;
 
-type Handle = { stream: TapStream; since: string };
+type Listed = { id: string; topicId: string | null };
+
+/**
+ * One topic's tap. The seen-ID set lives and dies with the handle: emulator message IDs are small
+ * counters that restart with the emulator, so a longer-lived set would swallow new messages.
+ */
+type Handle = {
+  topicId: string;
+  tapId: string;
+  stream: TapStream;
+  since: string;
+  seen: Set<string>;
+  closed: boolean;
+  failed: boolean;
+};
+
+function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+async function closeStream(h: Handle): Promise<void> {
+  h.closed = true;
+  // A stream whose emulator is gone may never finish closing; do not let it hold the loop.
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, CLOSE_TIMEOUT_MS);
+  });
+  try {
+    await Promise.race([h.stream.close().catch(() => {}), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export class Observer extends EventEmitter {
   #gateway: Gateway;
@@ -21,11 +55,19 @@ export class Observer extends EventEmitter {
   #pollTimer: NodeJS.Timeout | undefined;
   #running: Promise<void> | undefined;
   #stopped = false;
+  #pollMs: number;
+  #outageLogged = false;
 
-  constructor(gateway: Gateway, store: MessageStore, config: Pick<Config, 'emulatorHost' | 'projectId'>) {
+  constructor(
+    gateway: Gateway,
+    store: MessageStore,
+    config: Pick<Config, 'emulatorHost' | 'projectId'>,
+    options: { pollMs?: number } = {},
+  ) {
     super();
     this.#gateway = gateway;
     this.#store = store;
+    this.#pollMs = options.pollMs ?? DEFAULT_POLL_MS;
     this.#status = { state: 'waiting', emulatorHost: config.emulatorHost, projectId: config.projectId };
   }
 
@@ -40,70 +82,88 @@ export class Observer extends EventEmitter {
     return { status: this.#status, topics: this.#topics, messages };
   }
 
+  /** Ends the loop, waits for a running reconcile, closes the streams, then deletes every tap. */
   async stop(): Promise<void> {
     this.#stopped = true;
     clearTimeout(this.#pollTimer);
-    clearTimeout(this.#flushTimer);
     await this.#running;
-    const handles = [...this.#handles];
+    clearTimeout(this.#flushTimer);
+    const handles = [...this.#handles.values()];
     this.#handles.clear();
-    await Promise.all(
-      handles.map(async ([topicId, h]) => {
-        await h.stream.close().catch(() => {});
-        // Best effort: leave no idle tap behind collecting messages nobody reads.
-        await this.#gateway.deleteTap(tapName(topicId)).catch(() => {});
-      }),
-    );
+    await Promise.all(handles.map(closeStream));
+    // With the emulator gone there is nothing to delete, and each call would only wait for its timeout.
+    if (this.#status.state === 'waiting') return;
+    await Promise.all(handles.map((h) => this.#gateway.deleteTap(h.tapId).catch(() => {})));
   }
 
   #schedule(ms: number): void {
     if (this.#stopped) return;
     this.#pollTimer = setTimeout(() => {
-      this.#running = this.#tick().finally(() => this.#schedule(POLL_MS));
+      this.#running = this.#tick().finally(() => this.#schedule(this.#pollMs));
     }, ms);
   }
 
   async #tick(): Promise<void> {
+    let topicIds: string[];
+    let taps: Listed[];
     try {
-      const topicIds = await this.#gateway.listTopicIds();
-      const taps = await this.#gateway.listTaps();
-      if (this.#stopped) return;
-      await this.#reconcile(topicIds, taps);
-      this.#setStatus('connected');
+      [topicIds, taps] = await Promise.all([this.#gateway.listTopicIds(), this.#gateway.listTaps()]);
     } catch {
-      this.#setStatus('waiting');
+      await this.#enterWaiting();
+      return;
     }
+    if (this.#stopped) return;
+    this.#outageLogged = false;
+    this.#setStatus('connected');
+    await this.#reconcile(topicIds, taps);
   }
 
-  async #reconcile(topicIds: string[], taps: { id: string; topicId: string | null }[]): Promise<void> {
-    const wanted = new Set(topicIds);
+  /** The emulator cannot be listed: forget our handles without touching the emulator, keep what is shown. */
+  async #enterWaiting(): Promise<void> {
+    if (!this.#outageLogged) {
+      this.#outageLogged = true;
+      console.log(`waiting for emulator at ${this.#status.emulatorHost}`);
+    }
+    const handles = [...this.#handles.values()];
+    this.#handles.clear();
+    this.#setStatus('waiting');
+    await Promise.all(handles.map(closeStream));
+  }
 
-    // Handles whose topic vanished, or whose stream died: drop them.
-    for (const [topicId, h] of [...this.#handles]) {
-      if (!wanted.has(topicId)) {
-        this.#handles.delete(topicId);
-        await h.stream.close().catch(() => {});
-        await this.#gateway.deleteTap(tapName(topicId)).catch(() => {});
-      }
-    }
-    // Taps without a live handle (left by a crash, a dead stream, or a deleted topic): delete them.
-    for (const tap of taps) {
-      if (tap.topicId === null || !this.#handles.has(tap.topicId)) {
-        await this.#gateway.deleteTap(tap.id).catch(() => {});
-      }
-    }
-    // Topics without a live handle: fresh tap, no backlog.
-    for (const topicId of topicIds) {
-      if (this.#handles.has(topicId)) continue;
-      await this.#gateway.createTap(topicId);
-      const since = new Date().toISOString();
-      const stream = this.#gateway.openTap(
-        tapName(topicId),
-        (m) => this.#onMessage(topicId, m),
-        () => this.#dropHandle(topicId),
+  #isHealthy(h: Handle | undefined, topicId: string, tapsById: Map<string, Listed>): h is Handle {
+    if (!h || h.closed || h.failed) return false;
+    return tapsById.get(h.tapId)?.topicId === topicId;
+  }
+
+  async #reconcile(topicIds: string[], taps: Listed[]): Promise<void> {
+    const wanted = new Set(topicIds);
+    const tapsById = new Map(taps.map((t) => [t.id, t]));
+    const kept = new Set(topicIds.map(tapName));
+    const vanished = [...this.#handles.values()].filter((h) => !wanted.has(h.topicId));
+    const vanishedTaps = new Set(vanished.map((h) => h.tapId));
+    const orphans = taps.filter((t) => !kept.has(t.id) && !vanishedTaps.has(t.id));
+
+    const work: Promise<void>[] = [];
+
+    for (const h of vanished) {
+      work.push(
+        this.#attempt(h.topicId, async () => {
+          this.#handles.delete(h.topicId);
+          await closeStream(h);
+          await this.#gateway.deleteTap(h.tapId);
+          this.#store.drop(h.topicId);
+        }),
       );
-      this.#handles.set(topicId, { stream, since });
     }
+    for (const tap of orphans) {
+      work.push(this.#attempt(tap.id, () => this.#gateway.deleteTap(tap.id)));
+    }
+    for (const topicId of topicIds) {
+      const existing = this.#handles.get(topicId);
+      if (this.#isHealthy(existing, topicId, tapsById)) continue;
+      work.push(this.#attempt(topicId, () => this.#rebuild(topicId, existing, tapsById)));
+    }
+    await Promise.all(work);
 
     const topics = [...topicIds]
       .sort()
@@ -114,16 +174,63 @@ export class Observer extends EventEmitter {
     }
   }
 
-  #dropHandle(topicId: string): void {
-    const h = this.#handles.get(topicId);
-    if (!h) return;
-    this.#handles.delete(topicId);
-    void h.stream.close().catch(() => {});
+  /** One topic's failure is logged and retried on the next tick; it never stops the others. */
+  async #attempt(what: string, fn: () => Promise<void>): Promise<void> {
+    try {
+      await fn();
+    } catch (e) {
+      if (!this.#stopped) console.warn(`observer: ${what}: ${errorText(e)}`);
+    }
   }
 
-  #onMessage(topicId: string, m: ReceivedMessage): void {
-    const stored = this.#store.append({
+  async #rebuild(
+    topicId: string,
+    existing: Handle | undefined,
+    tapsById: Map<string, Listed>,
+  ): Promise<void> {
+    const tapId = tapName(topicId);
+    if (existing) {
+      this.#handles.delete(topicId);
+      await closeStream(existing);
+    }
+    if (this.#stopped) return;
+    // A stale tap may hold a backlog from before we were looking; never replay it.
+    if (tapsById.has(tapId)) await this.#gateway.deleteTap(tapId);
+    await this.#gateway.createTap(topicId);
+    if (this.#stopped) {
+      await this.#gateway.deleteTap(tapId).catch(() => {});
+      return;
+    }
+    const handle: Handle = {
       topicId,
+      tapId,
+      stream: { close: async () => {} },
+      since: new Date().toISOString(),
+      seen: new Set(),
+      closed: false,
+      failed: false,
+    };
+    handle.stream = this.#gateway.openTap(
+      tapId,
+      (m) => this.#onMessage(handle, m),
+      () => {
+        // Only mark it: the next reconcile decides from the subscription listing, not from stream events.
+        handle.failed = true;
+      },
+    );
+    this.#handles.set(topicId, handle);
+  }
+
+  #onMessage(h: Handle, m: ReceivedMessage): void {
+    if (h.closed) return;
+    if (h.seen.has(m.messageId)) return;
+    h.seen.add(m.messageId);
+    if (h.seen.size > SEEN_LIMIT) {
+      const oldest = h.seen.values().next().value;
+      if (oldest !== undefined) h.seen.delete(oldest);
+    }
+    const stored = this.#store.append({
+      topicId: h.topicId,
       messageId: m.messageId,
       publishTime: m.publishTime,
       orderingKey: m.orderingKey,

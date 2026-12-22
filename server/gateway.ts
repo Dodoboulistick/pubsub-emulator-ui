@@ -66,12 +66,12 @@ export function createGateway(opts: { projectId: string; emulatorHost: string })
 
   return {
     async listTopicIds() {
-      const [topics] = await pubsub.getTopics({ gaxOpts: ADMIN });
+      const [topics] = await pubsub.getTopics({ autoPaginate: true, gaxOpts: ADMIN });
       return topics.map((t) => lastSegment(t.name));
     },
 
     async listTaps() {
-      const [subs] = await pubsub.getSubscriptions({ gaxOpts: ADMIN });
+      const [subs] = await pubsub.getSubscriptions({ autoPaginate: true, gaxOpts: ADMIN });
       const taps: { id: string; topicId: string | null }[] = [];
       for (const s of subs) {
         const id = lastSegment(s.name);

@@ -50,7 +50,11 @@ function fail(code: grpc.status, message: string): grpc.ServiceError {
 
 export type FakeEmulator = { port: number; host: string; stop(): Promise<void> };
 
-export async function startFakeEmulator(): Promise<FakeEmulator> {
+/** Pass a port to restart an emulator on the address a previous one used; message IDs start again at 1. */
+export async function startFakeEmulator(
+  listenPort = 0,
+  options: { deleteDelayMs?: number } = {},
+): Promise<FakeEmulator> {
   const topics = new Map<string, { name: string }>();
   const subs = new Map<string, Sub>();
   let nextMessageId = 1;
@@ -70,6 +74,14 @@ export async function startFakeEmulator(): Promise<FakeEmulator> {
         messageOrderingEnabled: sub.enableMessageOrdering,
       },
     });
+  }
+
+  /** Real emulators page their listings; so does the fake, 100 at a time unless the client asks for less. */
+  function paginate<T>(all: T[], req: { pageSize: number; pageToken: string }): { items: T[]; next: string } {
+    const size = req.pageSize > 0 ? Math.min(req.pageSize, 100) : 100;
+    const from = req.pageToken ? Number(req.pageToken) : 0;
+    const items = all.slice(from, from + size);
+    return { items, next: from + size < all.length ? String(from + size) : '' };
   }
 
   type Unary<Req, Res> = (call: { request: Req }) => Res;
@@ -94,12 +106,14 @@ export async function startFakeEmulator(): Promise<FakeEmulator> {
       if (!t) throw fail(grpc.status.NOT_FOUND, 'topic not found');
       return t;
     }),
-    listTopics: unary<{ project: string }, { topics: { name: string }[]; nextPageToken: string }>(
-      ({ request }) => ({
-        topics: [...topics.values()].filter((t) => t.name.startsWith(`${request.project}/`)),
-        nextPageToken: '',
-      }),
-    ),
+    listTopics: unary<
+      { project: string; pageSize: number; pageToken: string },
+      { topics: { name: string }[]; nextPageToken: string }
+    >(({ request }) => {
+      const all = [...topics.values()].filter((t) => t.name.startsWith(`${request.project}/`));
+      const page = paginate(all, request);
+      return { topics: page.items, nextPageToken: page.next };
+    }),
     deleteTopic: unary<{ topic: string }, Record<string, never>>(({ request }) => {
       if (!topics.delete(request.topic)) throw fail(grpc.status.NOT_FOUND, 'topic not found');
       for (const s of subs.values()) if (s.topic === request.topic) s.topic = DELETED_TOPIC;
@@ -160,19 +174,25 @@ export async function startFakeEmulator(): Promise<FakeEmulator> {
       return view(s);
     }),
     listSubscriptions: unary<
-      { project: string },
+      { project: string; pageSize: number; pageToken: string },
       { subscriptions: ReturnType<typeof view>[]; nextPageToken: string }
-    >(({ request }) => ({
-      subscriptions: [...subs.values()].filter((s) => s.name.startsWith(`${request.project}/`)).map(view),
-      nextPageToken: '',
-    })),
-    deleteSubscription: unary<{ subscription: string }, Record<string, never>>(({ request }) => {
-      const s = subs.get(request.subscription);
-      if (!s) throw fail(grpc.status.NOT_FOUND, 'subscription not found');
-      subs.delete(request.subscription);
-      for (const st of s.streams) st.end();
-      return {};
+    >(({ request }) => {
+      const all = [...subs.values()].filter((s) => s.name.startsWith(`${request.project}/`));
+      const page = paginate(all, request);
+      return { subscriptions: page.items.map(view), nextPageToken: page.next };
     }),
+    deleteSubscription: ((call, callback) => {
+      const run = () => {
+        const s = subs.get(call.request.subscription);
+        if (!s) return callback(fail(grpc.status.NOT_FOUND, 'subscription not found'));
+        subs.delete(call.request.subscription);
+        for (const st of s.streams) st.end();
+        callback(null, {});
+      };
+      // A slow emulator makes a cleanup that takes long enough to be interrupted.
+      if (options.deleteDelayMs) setTimeout(run, options.deleteDelayMs);
+      else run();
+    }) as grpc.handleUnaryCall<{ subscription: string }, Record<string, never>>,
     acknowledge: unary<{ subscription: string; ackIds: string[] }, Record<string, never>>(({ request }) => {
       const s = subs.get(request.subscription);
       if (!s) throw fail(grpc.status.NOT_FOUND, 'subscription not found');
@@ -235,7 +255,7 @@ export async function startFakeEmulator(): Promise<FakeEmulator> {
   server.addService(v1.Publisher.service, publisher as unknown as grpc.UntypedServiceImplementation);
   server.addService(v1.Subscriber.service, subscriber as unknown as grpc.UntypedServiceImplementation);
   const port = await new Promise<number>((resolve, reject) => {
-    server.bindAsync('127.0.0.1:0', grpc.ServerCredentials.createInsecure(), (err, p) =>
+    server.bindAsync(`127.0.0.1:${listenPort}`, grpc.ServerCredentials.createInsecure(), (err, p) =>
       err ? reject(err) : resolve(p),
     );
   });
