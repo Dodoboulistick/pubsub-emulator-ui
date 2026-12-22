@@ -1,0 +1,133 @@
+// The only module that imports @google-cloud/pubsub. Everything else talks to the Gateway interface.
+import { createHash } from 'node:crypto';
+import { PubSub } from '@google-cloud/pubsub';
+
+export const TAP_PREFIX = 'pubsub-ui-tap--';
+const MAX_NAME = 255;
+const ADMIN = { timeout: 2000, maxRetries: 0 };
+const ALREADY_EXISTS = 6;
+const NOT_FOUND = 5;
+const DELETED_TOPIC = '_deleted-topic_';
+
+export type ReceivedMessage = {
+  messageId: string;
+  publishTime: Date;
+  orderingKey: string;
+  attributes: Record<string, string>;
+  data: Buffer;
+};
+
+export type TapStream = { close(): Promise<void> };
+
+export interface Gateway {
+  listTopicIds(): Promise<string[]>;
+  listTaps(): Promise<{ id: string; topicId: string | null }[]>;
+  createTap(topicId: string): Promise<void>;
+  deleteTap(tapId: string): Promise<void>;
+  openTap(tapId: string, onMessage: (m: ReceivedMessage) => void, onError: (e: Error) => void): TapStream;
+  close(): Promise<void>;
+}
+
+export function tapName(topicId: string): string {
+  const full = TAP_PREFIX + topicId;
+  if (full.length <= MAX_NAME) return full;
+  const hash = createHash('sha256').update(topicId).digest('hex').slice(0, 12);
+  return `${full.slice(0, MAX_NAME - 13)}-${hash}`;
+}
+
+function lastSegment(name: string): string {
+  return name.slice(name.lastIndexOf('/') + 1);
+}
+
+function assertTap(tapId: string): void {
+  if (!tapId.startsWith(TAP_PREFIX)) {
+    throw new Error(`Refusing to touch subscription "${tapId}": not an app-owned tap`);
+  }
+}
+
+function codeOf(e: unknown): number | undefined {
+  return typeof e === 'object' && e !== null && 'code' in e ? (e as { code?: number }).code : undefined;
+}
+
+export function createGateway(opts: { projectId: string; emulatorHost: string }): Gateway {
+  // google-gax forwards every "grpc.*" key to grpc-js; ClientConfig does not declare them.
+  const clientOptions = {
+    projectId: opts.projectId,
+    apiEndpoint: opts.emulatorHost,
+    'grpc.initial_reconnect_backoff_ms': 500,
+    'grpc.max_reconnect_backoff_ms': 1000,
+  };
+  const pubsub = new PubSub(clientOptions);
+  if (!pubsub.isEmulator) {
+    throw new Error(
+      `The Pub/Sub client for "${opts.emulatorHost}" did not enter emulator mode; refusing to continue.`,
+    );
+  }
+
+  return {
+    async listTopicIds() {
+      const [topics] = await pubsub.getTopics({ gaxOpts: ADMIN });
+      return topics.map((t) => lastSegment(t.name));
+    },
+
+    async listTaps() {
+      const [subs] = await pubsub.getSubscriptions({ gaxOpts: ADMIN });
+      const taps: { id: string; topicId: string | null }[] = [];
+      for (const s of subs) {
+        const id = lastSegment(s.name);
+        if (!id.startsWith(TAP_PREFIX)) continue;
+        const topic = s.metadata?.topic;
+        const topicId = topic && lastSegment(topic) !== DELETED_TOPIC ? lastSegment(topic) : null;
+        taps.push({ id, topicId });
+      }
+      return taps;
+    },
+
+    async createTap(topicId) {
+      try {
+        await pubsub.topic(topicId).createSubscription(tapName(topicId), {
+          enableMessageOrdering: true,
+          gaxOpts: ADMIN,
+        });
+      } catch (e) {
+        if (codeOf(e) !== ALREADY_EXISTS) throw e;
+      }
+    },
+
+    async deleteTap(tapId) {
+      assertTap(tapId);
+      try {
+        await pubsub.subscription(tapId).delete(ADMIN);
+      } catch (e) {
+        if (codeOf(e) !== NOT_FOUND) throw e;
+      }
+    },
+
+    openTap(tapId, onMessage, onError) {
+      assertTap(tapId);
+      const sub = pubsub.subscription(tapId, { streamingOptions: { maxStreams: 1 } });
+      sub.on('message', (m) => {
+        onMessage({
+          messageId: m.id,
+          publishTime: m.publishTime,
+          orderingKey: m.orderingKey ?? '',
+          attributes: { ...m.attributes },
+          data: m.data,
+        });
+        m.ack();
+      });
+      sub.on('error', (e: Error) => onError(e));
+      return {
+        async close() {
+          sub.removeAllListeners();
+          sub.on('error', () => {});
+          await sub.close();
+        },
+      };
+    },
+
+    async close() {
+      await pubsub.close();
+    },
+  };
+}
