@@ -8,7 +8,7 @@ import { serve } from '@hono/node-server';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { startApp } from '../server/app.ts';
 import { createHttpApp, type LiveSource } from '../server/http.ts';
-import type { MessageDto, Snapshot, TopicDto } from '../shared/types.ts';
+import type { MessageDetailDto, MessageDto, Snapshot, TopicDto } from '../shared/types.ts';
 import { openEvents, startTarget, type Target, waitFor } from './helpers.ts';
 
 type Reply = { status: number; headers: Record<string, string | string[] | undefined>; body: string };
@@ -350,5 +350,160 @@ describe('page routes', () => {
 
   test('a foreign Host still gets 403 on a page route', async () => {
     expect((await raw(`${base}/feed`, { host: 'evil.example' })).status).toBe(403);
+  });
+});
+
+const seenOn = (feed: Awaited<ReturnType<typeof openEvents>>) =>
+  feed.events.filter((e) => e.event === 'messages').flatMap((e) => e.data as MessageDto[]);
+
+const observedOn = (feed: Awaited<ReturnType<typeof openEvents>>, id: string) => {
+  const last = [...feed.events].reverse().find((e) => e.event === 'topics' || e.event === 'snapshot');
+  const topics =
+    last?.event === 'snapshot' ? (last.data as Snapshot).topics : (last?.data as TopicDto[] | undefined);
+  return topics?.some((t) => t.id === id && t.observingSince !== null);
+};
+
+// Each describe has its own emulator project: two apps on one project would fight over the same taps.
+describe('GET /api/messages/:seq', () => {
+  let target: Target;
+  let app: Awaited<ReturnType<typeof startApp>>;
+
+  beforeAll(async () => {
+    target = await startTarget();
+    await target.admin.topic('detail').create();
+    app = await startApp({
+      emulatorHost: target.host,
+      projectId: target.projectId,
+      port: 0,
+      maxMessages: 1000,
+      maxBytes: 16 * 1024 * 1024,
+    });
+  });
+
+  afterAll(async () => {
+    await app?.stop();
+    await target.stop();
+  });
+
+  test('returns the whole payload byte for byte, a 20 KB one and one that is not UTF-8 included', async () => {
+    const feed = await openEvents(`${app.url}/api/events`);
+    try {
+      await waitFor(() => observedOn(feed, 'detail'), 5000, 'detail to be observed');
+      const topic = target.admin.topic('detail');
+      const big = Buffer.from(
+        JSON.stringify({ items: Array.from({ length: 800 }, (_, i) => ({ i, pad: 'x'.repeat(20) })) }),
+      );
+      expect(big.length).toBeGreaterThan(20_000);
+      const binary = Buffer.from([0xff, 0xfe, 0x00, 0x80, 0x01, 0x02]);
+      const text = Buffer.from('h\u00e9llo');
+      const payloads = [big, binary, text];
+      const ids = await Promise.all(
+        payloads.map((data) => topic.publishMessage({ data, attributes: { kind: 'x' } })),
+      );
+      const messages = await waitFor(
+        () => {
+          const all = seenOn(feed);
+          return ids.every((id) => all.some((m) => m.messageId === id)) ? all : undefined;
+        },
+        4000,
+        'three messages on the stream',
+      );
+      for (const [i, id] of ids.entries()) {
+        const live = messages.find((m) => m.messageId === id) as MessageDto;
+        expect(live.retained).toBe(true);
+        const res = await raw(`${app.url}/api/messages/${live.seq}`);
+        expect(res.status).toBe(200);
+        const body = JSON.parse(res.body) as MessageDetailDto;
+        expect(Buffer.from(body.data, 'base64').equals(payloads[i] as Buffer)).toBe(true);
+        expect(body.seq).toBe(live.seq);
+        expect(body.topicId).toBe('detail');
+        expect(body.attributes).toEqual({ kind: 'x' });
+        expect(body.size).toBe((payloads[i] as Buffer).length);
+      }
+      const bigLive = messages.find((m) => m.messageId === ids[0]) as MessageDto;
+      expect(bigLive.truncated).toBe(true);
+      expect(Buffer.byteLength(bigLive.preview)).toBeLessThanOrEqual(2048);
+    } finally {
+      feed.close();
+    }
+  });
+
+  test('an unknown seq is 404 and a bad seq is 400', async () => {
+    expect((await raw(`${app.url}/api/messages/999999`)).status).toBe(404);
+    for (const bad of ['abc', '0', '-1', '1.5', '01', '1e3', '1234567890123456', '%20', '1%2F2']) {
+      const res = await raw(`${app.url}/api/messages/${bad}`);
+      expect(res.status, bad).toBe(400);
+    }
+  });
+
+  test('a foreign Host is 403; replies are no-store, nosniff and carry no CORS headers', async () => {
+    expect((await raw(`${app.url}/api/messages/1`, { host: 'evil.example' })).status).toBe(403);
+    const feed = await openEvents(`${app.url}/api/events`);
+    try {
+      await waitFor(() => observedOn(feed, 'detail'), 5000, 'detail to be observed');
+      const id = await target.admin.topic('detail').publishMessage({ json: { ok: true } });
+      const live = await waitFor(() => seenOn(feed).find((m) => m.messageId === id), 3000, 'message');
+      for (const path of [live.seq, 'nope', 9_999_999]) {
+        const reply = await raw(`${app.url}/api/messages/${path}`, {
+          headers: { origin: 'http://evil.example' },
+        });
+        expect(reply.headers['cache-control'], String(path)).toBe('no-store');
+        expect(reply.headers['x-content-type-options'], String(path)).toBe('nosniff');
+        expect(Object.keys(reply.headers).filter((h) => h.startsWith('access-control-'))).toEqual([]);
+      }
+    } finally {
+      feed.close();
+    }
+  });
+});
+
+describe('GET /api/messages/:seq with a tiny history', () => {
+  let target: Target;
+  let app: Awaited<ReturnType<typeof startApp>>;
+
+  beforeAll(async () => {
+    target = await startTarget();
+    await target.admin.topic('tiny').create();
+    // One message and 1 KB: a second message pushes the first out, and 5 KB fits no history at all.
+    app = await startApp({
+      emulatorHost: target.host,
+      projectId: target.projectId,
+      port: 0,
+      maxMessages: 1,
+      maxBytes: 1024,
+    });
+  });
+
+  afterAll(async () => {
+    await app?.stop();
+    await target.stop();
+  });
+
+  test('an evicted message is 404, an oversized one is sent live with retained false and is never found', async () => {
+    const feed = await openEvents(`${app.url}/api/events`);
+    try {
+      await waitFor(() => observedOn(feed, 'tiny'), 5000, 'tiny to be observed');
+      const topic = target.admin.topic('tiny');
+      const first = await topic.publishMessage({ data: Buffer.from('one') });
+      const firstLive = await waitFor(() => seenOn(feed).find((m) => m.messageId === first), 3000, 'first');
+      const second = await topic.publishMessage({ data: Buffer.from('two') });
+      const secondLive = await waitFor(
+        () => seenOn(feed).find((m) => m.messageId === second),
+        3000,
+        'second',
+      );
+      expect((await raw(`${app.url}/api/messages/${firstLive.seq}`)).status).toBe(404);
+      expect((await raw(`${app.url}/api/messages/${secondLive.seq}`)).status).toBe(200);
+
+      const huge = await topic.publishMessage({ data: Buffer.alloc(5000, 'z') });
+      const hugeLive = await waitFor(() => seenOn(feed).find((m) => m.messageId === huge), 3000, 'huge');
+      expect(hugeLive.retained).toBe(false);
+      expect(hugeLive.size).toBe(5000);
+      expect(hugeLive.truncated).toBe(true);
+      expect((await raw(`${app.url}/api/messages/${hugeLive.seq}`)).status).toBe(404);
+      expect(secondLive.retained).toBe(true);
+    } finally {
+      feed.close();
+    }
   });
 });

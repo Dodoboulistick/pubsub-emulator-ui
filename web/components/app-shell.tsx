@@ -1,5 +1,5 @@
 import { Link, Outlet, useRouterState } from '@tanstack/react-router';
-import { LayoutDashboardIcon, RadioTowerIcon } from 'lucide-react';
+import { ActivityIcon, LayoutDashboardIcon, RadioTowerIcon } from 'lucide-react';
 import { ConnectionBanner, StatusPill } from '@/components/connection';
 import { NoTopics, TopicListSkeleton } from '@/components/states';
 import { ThemeToggle } from '@/components/theme-toggle';
@@ -102,6 +102,15 @@ function AppSidebar() {
                   <span>Dashboard</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  className={NAV_ACTIVE}
+                  render={<Link to="/feed" activeProps={{ 'aria-current': 'page' }} />}
+                >
+                  <ActivityIcon aria-hidden="true" />
+                  <span>All topics</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
             </SidebarMenu>
           </nav>
         </SidebarGroup>
@@ -129,6 +138,7 @@ function AppSidebar() {
 
 function pageTitle(pathname: string): string {
   if (pathname === '/') return 'Dashboard';
+  if (pathname === '/feed') return 'All topics';
   if (pathname.startsWith('/topics/')) {
     const raw = pathname.slice('/topics/'.length);
     try {

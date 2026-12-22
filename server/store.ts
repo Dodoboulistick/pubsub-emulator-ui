@@ -1,4 +1,4 @@
-import type { MessageDto } from '../shared/types.ts';
+import { type MessageDto, PREVIEW_BYTES } from '../shared/types.ts';
 
 export type StoredMessage = {
   seq: number;
@@ -9,11 +9,11 @@ export type StoredMessage = {
   orderingKey: string;
   attributes: Record<string, string>;
   data: Buffer;
+  /** False when the message was too large to keep: it was sent live, but a later lookup finds nothing. */
+  retained: boolean;
 };
 
-export type NewMessage = Omit<StoredMessage, 'seq' | 'receivedAt'>;
-
-const PREVIEW_BYTES = 2048;
+export type NewMessage = Omit<StoredMessage, 'seq' | 'receivedAt' | 'retained'>;
 
 export function toDto(m: StoredMessage): MessageDto {
   const truncated = m.data.length > PREVIEW_BYTES;
@@ -40,6 +40,7 @@ export function toDto(m: StoredMessage): MessageDto {
     encoding,
     size: m.data.length,
     truncated,
+    retained: m.retained,
   };
 }
 
@@ -65,7 +66,7 @@ export class MessageStore {
 
   /** Returns the stored message even when it is too big to retain, so it can still be sent live. */
   append(msg: NewMessage): StoredMessage {
-    const stored: StoredMessage = { ...msg, seq: ++this.#seq, receivedAt: new Date() };
+    const stored: StoredMessage = { ...msg, seq: ++this.#seq, receivedAt: new Date(), retained: true };
     let h = this.#topics.get(msg.topicId);
     if (!h) {
       h = { items: [], bytes: 0 };
@@ -79,7 +80,27 @@ export class MessageStore {
       if (!old) break;
       h.bytes -= sizeOf(old);
     }
+    stored.retained = h.items.at(-1) === stored;
     return stored;
+  }
+
+  /**
+   * A retained message by its seq, which is unique across topics. Every history is ascending by seq,
+   * so each topic costs a binary search. A message that was evicted, or never retained, is not found.
+   */
+  get(seq: number): StoredMessage | undefined {
+    for (const h of this.#topics.values()) {
+      let lo = 0;
+      let hi = h.items.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if ((h.items[mid] as StoredMessage).seq < seq) lo = mid + 1;
+        else hi = mid;
+      }
+      const hit = h.items[lo];
+      if (hit && hit.seq === seq) return hit;
+    }
+    return undefined;
   }
 
   /** Last `n` messages of a topic, oldest first. */

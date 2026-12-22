@@ -6,14 +6,16 @@ import { streamSSE } from 'hono/streaming';
 import type { LiveEvents } from '../shared/types.ts';
 import type { Observer } from './observer.ts';
 
-/** What the HTTP layer needs from the observer: a snapshot and its events. */
-export type LiveSource = Pick<Observer, 'snapshot' | 'on' | 'off'>;
+/** What the HTTP layer needs from the observer: a snapshot, one message by seq, and the events. */
+export type LiveSource = Pick<Observer, 'snapshot' | 'message' | 'on' | 'off'>;
 
 const ALLOWED_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const BODY_METHODS = new Set(['POST', 'PUT', 'PATCH']);
 const HEARTBEAT_MS = 15_000;
 const MAX_QUEUED_EVENTS = 200;
+/** A seq is a positive integer; 15 digits stay exact in JSON and far exceed any real count. */
+const SEQ_PATTERN = /^[1-9]\d{0,14}$/;
 
 function parseHost(host: string | undefined): URL | undefined {
   if (!host) return undefined;
@@ -62,6 +64,18 @@ export function createHttpApp(observer: LiveSource, webRoot: string): Hono {
   app.get('/api/topics', (c) => {
     const { status, topics } = observer.snapshot();
     return c.json({ status, topics });
+  });
+
+  // Keyed by seq, which is unique across topics. No-store: seq starts again after a server restart, so
+  // the same URL can name another message later. nosniff: the payload is data, never a page.
+  app.get('/api/messages/:seq', (c) => {
+    c.header('Cache-Control', 'no-store');
+    c.header('X-Content-Type-Options', 'nosniff');
+    const raw = c.req.param('seq');
+    if (!SEQ_PATTERN.test(raw)) return c.text('seq must be a positive integer', 400);
+    const message = observer.message(Number(raw));
+    if (!message) return c.text('No such message. It may have been dropped from memory.', 404);
+    return c.json(message);
   });
 
   app.get('/api/events', (c) => {

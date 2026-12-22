@@ -1,5 +1,12 @@
 import { EventEmitter } from 'node:events';
-import type { ConnectionStatus, LiveEvents, MessageDto, Snapshot, TopicDto } from '../shared/types.ts';
+import type {
+  ConnectionStatus,
+  LiveEvents,
+  MessageDetailDto,
+  MessageDto,
+  Snapshot,
+  TopicDto,
+} from '../shared/types.ts';
 import type { Config } from './config.ts';
 import {
   type Gateway,
@@ -105,6 +112,12 @@ export class Observer extends EventEmitter {
       messages,
       stats: this.#stats.snapshot(this.#subscriptionCount),
     };
+  }
+
+  /** One retained message with its whole payload (base64), or undefined when it is gone. */
+  message(seq: number): MessageDetailDto | undefined {
+    const stored = this.#store.get(seq);
+    return stored ? { ...toDto(stored), data: stored.data.toString('base64') } : undefined;
   }
 
   /** Ends the loop, waits for a running reconcile, closes the streams, then deletes every tap. */

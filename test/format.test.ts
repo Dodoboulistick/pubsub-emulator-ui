@@ -1,5 +1,14 @@
 import { describe, expect, test } from 'vitest';
-import { formatCompact, formatCount, formatRate, formatTime } from '../web/lib/format.ts';
+import {
+  formatBytes,
+  formatCompact,
+  formatCount,
+  formatDateTimeMs,
+  formatRate,
+  formatTime,
+  formatTimeMs,
+  shortId,
+} from '../web/lib/format.ts';
 
 describe('formatCount', () => {
   test('is singular only for exactly 1', () => {
@@ -41,5 +50,32 @@ describe('formatTime', () => {
   test('is local 24 hour HH:mm:ss', () => {
     expect(formatTime(new Date(2026, 11, 22, 14, 2, 11).toISOString())).toBe('14:02:11');
     expect(formatTime(new Date(2026, 11, 22, 0, 5, 9).toISOString())).toBe('00:05:09');
+  });
+});
+
+describe('formatBytes', () => {
+  test('uses B below 1 KB and one decimal above, without a trailing .0', () => {
+    expect(formatBytes(0)).toBe('0 B');
+    expect(formatBytes(148)).toBe('148 B');
+    expect(formatBytes(1023)).toBe('1023 B');
+    expect(formatBytes(2150)).toBe('2.1 KB');
+    expect(formatBytes(2048)).toBe('2 KB');
+    expect(formatBytes(1.5 * 1024 * 1024)).toBe('1.5 MB');
+  });
+});
+
+describe('formatTimeMs and formatDateTimeMs', () => {
+  test('are local, 24 hour, with milliseconds', () => {
+    const iso = new Date(2026, 11, 22, 9, 5, 7, 42).toISOString();
+    expect(formatTimeMs(iso)).toBe('09:05:07.042');
+    expect(formatDateTimeMs(iso)).toBe('2026-12-22 09:05:07.042');
+  });
+});
+
+describe('shortId', () => {
+  test('keeps 8 characters and marks the cut', () => {
+    expect(shortId('12345678')).toBe('12345678');
+    expect(shortId('123456789')).toBe('12345678\u2026');
+    expect(shortId('')).toBe('');
   });
 });

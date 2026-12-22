@@ -25,3 +25,30 @@ export function formatTime(iso: string): string {
   const d = new Date(iso);
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
+
+const pad3 = (n: number) => String(n).padStart(3, '0');
+
+/** Local 24 hour `HH:mm:ss.SSS`, for feed rows. */
+export function formatTimeMs(iso: string): string {
+  const d = new Date(iso);
+  return `${formatTime(iso)}.${pad3(d.getMilliseconds())}`;
+}
+
+/** Local `yyyy-MM-dd HH:mm:ss.SSS`, for the message drawer. */
+export function formatDateTimeMs(iso: string): string {
+  const d = new Date(iso);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${formatTimeMs(iso)}`;
+}
+
+/** `148 B`, `2.1 KB`, `2 KB`, `1.5 MB`: one decimal, dropped when it is zero. */
+export function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  const unit = (value: number, suffix: string) => `${String(Math.round(value * 10) / 10)} ${suffix}`;
+  if (n < 1024 * 1024) return unit(n / 1024, 'KB');
+  return unit(n / (1024 * 1024), 'MB');
+}
+
+/** The first 8 characters of an id, with an ellipsis when something was cut. */
+export function shortId(id: string): string {
+  return id.length > 8 ? `${id.slice(0, 8)}\u2026` : id;
+}

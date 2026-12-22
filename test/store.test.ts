@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { MessageStore, type NewMessage } from '../server/store.ts';
+import { MessageStore, type NewMessage, toDto } from '../server/store.ts';
 
 function msg(topicId: string, bytes: number, extra: Partial<NewMessage> = {}): NewMessage {
   return {
@@ -60,4 +60,36 @@ test('two topics do not affect each other, and drop forgets one of them', () => 
   expect(store.usage('noisy')).toEqual({ count: 0, bytes: 0 });
   expect(store.tail('noisy', 10)).toEqual([]);
   expect(store.topicIds()).toEqual(['quiet']);
+});
+
+test('get finds a retained message by seq across topics and misses evicted, unknown and oversized ones', () => {
+  const store = new MessageStore({ maxMessages: 2, maxBytes: 100 });
+  const a1 = store.append(msg('a', 10, { messageId: 'a1' }));
+  const b1 = store.append(msg('b', 10, { messageId: 'b1' }));
+  const a2 = store.append(msg('a', 10, { messageId: 'a2' }));
+  const a3 = store.append(msg('a', 10, { messageId: 'a3' }));
+  expect(store.get(b1.seq)?.messageId).toBe('b1');
+  expect(store.get(a2.seq)?.messageId).toBe('a2');
+  expect(store.get(a3.seq)?.messageId).toBe('a3');
+  // a1 was evicted by the count cap, 0 and a seq nobody got were never there.
+  expect(store.get(a1.seq)).toBeUndefined();
+  expect(store.get(0)).toBeUndefined();
+  expect(store.get(999)).toBeUndefined();
+  const huge = store.append(msg('a', 500, { messageId: 'huge' }));
+  expect(store.get(huge.seq)).toBeUndefined();
+  // A dropped topic takes its messages with it.
+  store.drop('b');
+  expect(store.get(b1.seq)).toBeUndefined();
+});
+
+test('retained is true for stored messages and false for one that evicted itself', () => {
+  const store = new MessageStore({ maxMessages: 10, maxBytes: 100 });
+  const small = store.append(msg('t', 10));
+  const huge = store.append(msg('t', 500));
+  expect(small.retained).toBe(true);
+  expect(huge.retained).toBe(false);
+  expect(toDto(small).retained).toBe(true);
+  expect(toDto(huge).retained).toBe(false);
+  // The big one evicted nothing it did not have to: the small one is gone only because it came first.
+  expect(store.tail('t', 10)).toEqual([]);
 });

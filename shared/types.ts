@@ -1,3 +1,6 @@
+/** The server keeps this many bytes of a payload in a message's `preview`. */
+export const PREVIEW_BYTES = 2048;
+
 export type ConnectionStatus = {
   state: 'waiting' | 'connected';
   emulatorHost: string;
@@ -18,6 +21,14 @@ export type MessageDto = {
   encoding: 'utf8' | 'base64';
   size: number;
   truncated: boolean;
+  /** False when the message was too large for the server to keep: only this preview exists. */
+  retained: boolean;
+};
+
+/** One message with its full payload, for the detail drawer. */
+export type MessageDetailDto = MessageDto & {
+  /** The whole payload, base64. */
+  data: string;
 };
 
 export type TopicStatsDto = { id: string; total: number; rate: number; buckets: number[] };

@@ -146,3 +146,52 @@
     @apply bg-background text-foreground font-sans text-sm antialiased;
   }
 }
+
+/* The payload viewer (react-json-view-lite) in design tokens: keys foreground, strings accent,
+   numbers, booleans and null muted, punctuation muted. */
+.pj-container {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--foreground);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.pj-child {
+  margin: 0;
+  padding: 0;
+}
+.pj-children {
+  margin: 0;
+  padding: 0 0 0 16px;
+}
+.pj-label {
+  margin-right: 6px;
+  color: var(--foreground);
+}
+.pj-clickable {
+  cursor: pointer;
+}
+.pj-string {
+  color: var(--primary);
+}
+.pj-muted,
+.pj-punct {
+  color: var(--muted-foreground);
+}
+.pj-icon {
+  margin-right: 6px;
+  color: var(--muted-foreground);
+  user-select: none;
+}
+.pj-expand::after {
+  content: "\25B8";
+}
+.pj-collapse::after {
+  content: "\25BE";
+}
+.pj-collapsed::after {
+  content: "...";
+  margin-right: 6px;
+  color: var(--muted-foreground);
+}
