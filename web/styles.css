@@ -1,0 +1,107 @@
+:root {
+  color-scheme: light dark;
+  --border: color-mix(in srgb, currentColor 18%, transparent);
+  --muted: color-mix(in srgb, currentColor 60%, transparent);
+  --soft: color-mix(in srgb, currentColor 8%, transparent);
+}
+
+body {
+  margin: 0;
+  font-family: system-ui, sans-serif;
+}
+
+.app {
+  display: grid;
+  grid-template-columns: 260px 1fr;
+  grid-template-rows: auto 1fr;
+  min-height: 100vh;
+}
+
+.top {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.state {
+  margin-left: auto;
+  font-size: 13px;
+}
+
+.state.bad {
+  color: #b45309;
+  font-weight: 600;
+}
+
+.side {
+  border-right: 1px solid var(--border);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.side button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  border-radius: 4px;
+  font: inherit;
+  text-align: left;
+}
+
+.side button small {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.side button[aria-pressed="true"] {
+  background: var(--soft);
+}
+
+.main {
+  padding: 12px 16px;
+  min-width: 0;
+}
+
+.empty {
+  color: var(--muted);
+}
+
+.msg {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+}
+
+.msg pre {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+}
+
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.tag {
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 0 4px;
+}
