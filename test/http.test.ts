@@ -195,6 +195,7 @@ describe('stream health with a controlled source', () => {
         startedAt: '2026-12-22T10:00:00.000Z',
         status: { state: 'connected', emulatorHost: 'localhost:8085', projectId: 'p' },
         topics: [{ id: 't', observingSince: new Date().toISOString() }],
+        subscriptions: [],
         messages: this.messages.slice(-2),
         stats: {
           at: new Date().toISOString(),
@@ -241,16 +242,35 @@ describe('stream health with a controlled source', () => {
   });
 
   test('closing a stream removes its listeners from the observer', async () => {
-    const before = ['status', 'topics', 'messages'].map((e) => source.listenerCount(e));
+    const before = ['status', 'topics', 'subscriptions', 'messages'].map((e) => source.listenerCount(e));
     const feed = await openEvents(`http://127.0.0.1:${port}/api/events`);
     await waitFor(() => feed.events.length > 0, 2000, 'first event');
-    expect(source.listenerCount('messages')).toBe((before[2] ?? 0) + 1);
+    expect(source.listenerCount('messages')).toBe((before[3] ?? 0) + 1);
     feed.close();
     await waitFor(
-      () => ['status', 'topics', 'messages'].every((e, i) => source.listenerCount(e) === before[i]),
+      () =>
+        ['status', 'topics', 'subscriptions', 'messages'].every(
+          (e, i) => source.listenerCount(e) === before[i],
+        ),
       2000,
       'listeners to be removed',
     );
+  });
+
+  test('a subscriptions event is forwarded to the stream as it is', async () => {
+    const feed = await openEvents(`http://127.0.0.1:${port}/api/events`);
+    try {
+      await waitFor(() => feed.events.some((e) => e.event === 'snapshot'), 2000, 'the snapshot');
+      source.emit('subscriptions', [{ id: 'orders-worker', topicId: 't' }]);
+      const hit = await waitFor(
+        () => feed.events.find((e) => e.event === 'subscriptions'),
+        2000,
+        'the subscriptions event',
+      );
+      expect(hit.data).toEqual([{ id: 'orders-worker', topicId: 't' }]);
+    } finally {
+      feed.close();
+    }
   });
 
   test('a client that stops reading gets a fresh snapshot after resuming, with bounded backlog', async () => {

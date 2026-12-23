@@ -1,5 +1,5 @@
 import { PubSub } from '@google-cloud/pubsub';
-import type { LiveEvents } from '../shared/types.ts';
+import type { LiveEvents, SubscriptionDto } from '../shared/types.ts';
 import { startFakeEmulator } from './fake-emulator.ts';
 
 export type Target = {
@@ -84,3 +84,26 @@ export async function waitFor<T>(
 }
 
 export type { LiveEvents };
+
+/** A subscription as the gateway lists it: a plain pull subscription unless `over` says otherwise. */
+export function sub(
+  id: string,
+  topicId: string | null,
+  over: Partial<SubscriptionDto> = {},
+): SubscriptionDto {
+  return {
+    id,
+    topicId,
+    pushEndpoint: null,
+    ackDeadlineSeconds: 10,
+    ordering: false,
+    filter: null,
+    deadLetterTopic: null,
+    maxDeliveryAttempts: null,
+    retryMinSeconds: null,
+    retryMaxSeconds: null,
+    retainAcked: false,
+    expirationSeconds: null,
+    ...over,
+  };
+}

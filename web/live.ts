@@ -1,5 +1,12 @@
 import { create } from 'zustand';
-import type { ConnectionStatus, LiveEvents, MessageDto, StatsDto, TopicDto } from '../shared/types.ts';
+import type {
+  ConnectionStatus,
+  LiveEvents,
+  MessageDto,
+  StatsDto,
+  SubscriptionDto,
+  TopicDto,
+} from '../shared/types.ts';
 import { MessageBuffer } from './lib/message-buffer.ts';
 
 /** Messages kept in the browser per topic. */
@@ -28,6 +35,8 @@ export type LiveState = {
   startedAt: string | null;
   status: ConnectionStatus | null;
   topics: TopicDto[];
+  /** The user's subscriptions with their config, sorted by id; the UI's own taps are not in it. */
+  subscriptions: SubscriptionDto[];
   /** Every topic merged, ascending by seq, at most MAX_ALL. */
   all: Feed;
   /** Per topic, ascending by seq, at most MAX_PER_TOPIC. Only topics that had a message are present. */
@@ -42,6 +51,7 @@ export type LiveAction =
   | { type: 'snapshot'; snapshot: LiveEvents['snapshot'] }
   | { type: 'status'; status: LiveEvents['status'] }
   | { type: 'topics'; topics: LiveEvents['topics'] }
+  | { type: 'subscriptions'; subscriptions: LiveEvents['subscriptions'] }
   | { type: 'messages'; messages: LiveEvents['messages'] }
   | { type: 'stats'; stats: LiveEvents['stats'] }
   | { type: 'clear'; scope: FeedScope }
@@ -62,6 +72,7 @@ export const initialLive: LiveState = {
   startedAt: null,
   status: null,
   topics: [],
+  subscriptions: [],
   all: newFeed(MAX_ALL),
   feeds: new Map(),
   watermarks: {},
@@ -98,6 +109,7 @@ export function reduceLive(state: LiveState, action: LiveAction): LiveState {
         startedAt: snapshot.startedAt,
         status: snapshot.status,
         topics: snapshot.topics,
+        subscriptions: snapshot.subscriptions,
         stats: snapshot.stats,
       };
       const grouped = byTopic(sorted);
@@ -138,6 +150,8 @@ export function reduceLive(state: LiveState, action: LiveAction): LiveState {
       return { ...state, stats: action.stats };
     case 'status':
       return { ...state, status: action.status };
+    case 'subscriptions':
+      return { ...state, subscriptions: action.subscriptions };
     case 'topics': {
       const keep = new Set(action.topics.map((t) => t.id));
       const feeds = new Map<string, Feed>();
@@ -320,6 +334,7 @@ export function connectLive(): () => void {
     on('snapshot', (snapshot) => ({ type: 'snapshot', snapshot }));
     on('status', (status) => ({ type: 'status', status }));
     on('topics', (topics) => ({ type: 'topics', topics }));
+    on('subscriptions', (subscriptions) => ({ type: 'subscriptions', subscriptions }));
     on('stats', (stats) => ({ type: 'stats', stats }));
     source.addEventListener('messages', (e) => {
       flusher.push(JSON.parse((e as MessageEvent<string>).data) as LiveEvents['messages']);

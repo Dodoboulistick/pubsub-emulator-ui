@@ -31,6 +31,25 @@ export type MessageDetailDto = MessageDto & {
   data: string;
 };
 
+/** One subscription of the user's apps, as the emulator reports it. The UI's own taps are never listed. */
+export type SubscriptionDto = {
+  id: string;
+  /** null when the topic was deleted. */
+  topicId: string | null;
+  /** null means pull. */
+  pushEndpoint: string | null;
+  ackDeadlineSeconds: number | null;
+  ordering: boolean;
+  filter: string | null;
+  /** Short ID when it is in this project, else the full resource name. */
+  deadLetterTopic: string | null;
+  maxDeliveryAttempts: number | null;
+  retryMinSeconds: number | null;
+  retryMaxSeconds: number | null;
+  retainAcked: boolean;
+  expirationSeconds: number | null;
+};
+
 export type TopicStatsDto = { id: string; total: number; rate: number; buckets: number[] };
 
 export type StatsDto = {
@@ -49,6 +68,7 @@ export type Snapshot = {
   startedAt: string;
   status: ConnectionStatus;
   topics: TopicDto[];
+  subscriptions: SubscriptionDto[];
   messages: MessageDto[];
   stats: StatsDto;
 };
@@ -57,6 +77,7 @@ export type LiveEvents = {
   snapshot: Snapshot;
   status: ConnectionStatus;
   topics: TopicDto[];
+  subscriptions: SubscriptionDto[];
   messages: MessageDto[];
   stats: StatsDto;
 };

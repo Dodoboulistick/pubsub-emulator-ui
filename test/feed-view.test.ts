@@ -238,6 +238,7 @@ describe('clearFeed', () => {
   test('hides the messages of one view, reports their count and leaves the other views alone', () => {
     const snapshot = {
       startedAt: 's',
+      subscriptions: [],
       status: { state: 'connected' as const, emulatorHost: 'h', projectId: 'p' },
       topics: [
         { id: 'a', observingSince: null },

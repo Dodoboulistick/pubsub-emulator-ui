@@ -392,9 +392,22 @@ export function MessageDrawerView({
           </>
         )}
         {!message && <span className="flex-1" />}
-        <Button ref={closeRef} variant="ghost" size="icon-sm" aria-label="Close message" onClick={onClose}>
-          <XIcon aria-hidden="true" />
-        </Button>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                ref={closeRef}
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Close message"
+                onClick={onClose}
+              />
+            }
+          >
+            <XIcon aria-hidden="true" />
+          </TooltipTrigger>
+          <TooltipContent>Close message (Esc)</TooltipContent>
+        </Tooltip>
       </header>
       <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-auto p-4">
         {message ? (

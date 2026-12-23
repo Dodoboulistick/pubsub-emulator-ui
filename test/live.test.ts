@@ -11,6 +11,7 @@ import {
   type Scheduler,
   scopeKey,
 } from '../web/live.ts';
+import { sub } from './helpers.ts';
 
 const status: ConnectionStatus = { state: 'connected', emulatorHost: 'localhost:8085', projectId: 'p' };
 const topic = (id: string): TopicDto => ({ id, observingSince: '2026-12-22T10:00:00.000Z' });
@@ -41,6 +42,7 @@ const snap = (over: Partial<Snapshot> & Pick<Snapshot, 'messages'>): Snapshot =>
   startedAt: '2026-12-22T09:00:00.000Z',
   status,
   topics: [topic('a'), topic('b')],
+  subscriptions: [],
   stats: stats(),
   ...over,
 });
@@ -187,6 +189,19 @@ describe('reduceLive', () => {
     expect(s.stats?.observed).toBe(5);
     const next = reduceLive(s, { type: 'stats', stats: stats(6) });
     expect(next.stats?.observed).toBe(6);
+    expect(next.all).toBe(s.all);
+    expect(next.feeds).toBe(s.feeds);
+    expect(next.topics).toBe(s.topics);
+  });
+
+  test('a snapshot carries the subscriptions, and a subscriptions event replaces only them', () => {
+    const s = reduceLive(initialLive, {
+      type: 'snapshot',
+      snapshot: snap({ messages: [msg(1)], subscriptions: [sub('w', 'a')] }),
+    });
+    expect(s.subscriptions.map((x) => x.id)).toEqual(['w']);
+    const next = reduceLive(s, { type: 'subscriptions', subscriptions: [sub('w', 'a'), sub('x', 'b')] });
+    expect(next.subscriptions.map((x) => x.id)).toEqual(['w', 'x']);
     expect(next.all).toBe(s.all);
     expect(next.feeds).toBe(s.feeds);
     expect(next.topics).toBe(s.topics);

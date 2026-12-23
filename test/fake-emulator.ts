@@ -33,7 +33,17 @@ type PubsubMessage = {
   orderingKey: string;
 };
 type Received = { ackId: string; message: PubsubMessage; deliveryAttempt: number };
-type Sub = {
+type Duration = { seconds: string; nanos: number } | null;
+/** What a client may configure on a subscription, stored and returned as the emulator does. */
+type SubscriptionConfig = {
+  pushConfig: { pushEndpoint: string } | null;
+  filter: string;
+  deadLetterPolicy: { deadLetterTopic: string; maxDeliveryAttempts: number } | null;
+  retryPolicy: { minimumBackoff: Duration; maximumBackoff: Duration } | null;
+  retainAckedMessages: boolean;
+  expirationPolicy: { ttl: Duration } | null;
+};
+type Sub = SubscriptionConfig & {
   name: string;
   topic: string;
   ackDeadlineSeconds: number;
@@ -151,8 +161,13 @@ export async function startFakeEmulator(
 
   const subscriber = {
     createSubscription: unary<
-      { name: string; topic: string; ackDeadlineSeconds: number; enableMessageOrdering: boolean },
-      Omit<Sub, 'queue' | 'outstanding' | 'streams'>
+      {
+        name: string;
+        topic: string;
+        ackDeadlineSeconds: number;
+        enableMessageOrdering: boolean;
+      } & Partial<SubscriptionConfig>,
+      ReturnType<typeof view>
     >(({ request }) => {
       if (subs.has(request.name)) throw fail(grpc.status.ALREADY_EXISTS, 'subscription exists');
       if (!topics.has(request.topic)) throw fail(grpc.status.NOT_FOUND, 'topic not found');
@@ -161,6 +176,12 @@ export async function startFakeEmulator(
         topic: request.topic,
         ackDeadlineSeconds: request.ackDeadlineSeconds || 10,
         enableMessageOrdering: request.enableMessageOrdering,
+        pushConfig: request.pushConfig?.pushEndpoint ? request.pushConfig : null,
+        filter: request.filter ?? '',
+        deadLetterPolicy: request.deadLetterPolicy?.deadLetterTopic ? request.deadLetterPolicy : null,
+        retryPolicy: request.retryPolicy ?? null,
+        retainAckedMessages: request.retainAckedMessages ?? false,
+        expirationPolicy: request.expirationPolicy ?? null,
         queue: [],
         outstanding: new Map(),
         streams: new Set(),
@@ -248,6 +269,12 @@ export async function startFakeEmulator(
       topic: s.topic,
       ackDeadlineSeconds: s.ackDeadlineSeconds,
       enableMessageOrdering: s.enableMessageOrdering,
+      pushConfig: s.pushConfig,
+      filter: s.filter,
+      deadLetterPolicy: s.deadLetterPolicy,
+      retryPolicy: s.retryPolicy,
+      retainAckedMessages: s.retainAckedMessages,
+      expirationPolicy: s.expirationPolicy,
     };
   }
 

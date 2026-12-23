@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, describe, expect, test } from 'vitest';
 import {
   type Gateway,
   type ReceivedMessage,
@@ -8,8 +8,8 @@ import {
 } from '../server/gateway.ts';
 import { Observer } from '../server/observer.ts';
 import { MessageStore } from '../server/store.ts';
-import type { StatsDto } from '../shared/types.ts';
-import { waitFor } from './helpers.ts';
+import type { StatsDto, SubscriptionDto } from '../shared/types.ts';
+import { sub, waitFor } from './helpers.ts';
 
 type Opened = { tapId: string; onMessage: (m: ReceivedMessage) => void; onError: (e: Error) => void };
 
@@ -17,12 +17,17 @@ function stubGateway(topicIds: string[]) {
   const taps = new Map<string, string | null>();
   const opened: Opened[] = [];
   const created: string[] = [];
+  /** The user's own subscriptions, and a switch that makes every listing fail like a stopped emulator. */
+  const users = new Map<string, SubscriptionDto>();
+  const control = { down: false };
   const gateway: Gateway = {
     async listTopicIds() {
+      if (control.down) throw new Error('unreachable');
       return [...topicIds];
     },
     async listSubscriptions() {
-      return [...taps].map(([id, topicId]) => ({ id, topicId }));
+      if (control.down) throw new Error('unreachable');
+      return [...[...taps].map(([id, topicId]) => sub(id, topicId)), ...users.values()];
     },
     async createTap(topicId) {
       created.push(topicId);
@@ -38,7 +43,7 @@ function stubGateway(topicIds: string[]) {
     },
     async close() {},
   };
-  return { gateway, taps, opened, created };
+  return { gateway, taps, opened, created, users, control };
 }
 
 function message(messageId: string): ReceivedMessage {
@@ -117,10 +122,7 @@ test('a tap pointing at a deleted topic is replaced and an orphan tap is deleted
 test('stats count each deduplicated message, leave taps out of the subscription count, and tick without a poll', async () => {
   const stub = stubGateway(['orders']);
   const baseList = stub.gateway.listSubscriptions;
-  stub.gateway.listSubscriptions = async () => [
-    ...(await baseList()),
-    { id: 'orders-worker', topicId: 'orders' },
-  ];
+  stub.gateway.listSubscriptions = async () => [...(await baseList()), sub('orders-worker', 'orders')];
   const store = new MessageStore({ maxMessages: 100, maxBytes: 1_000_000 });
   observer = new Observer(stub.gateway, store, config, { pollMs: 20, statsMs: 25 });
   const ticks: StatsDto[] = [];
@@ -140,4 +142,75 @@ test('stats count each deduplicated message, leave taps out of the subscription 
   expect(last.topics.find((t) => t.id === 'orders')?.total).toBe(2);
   expect(observer.snapshot().stats.observed).toBe(2);
   expect(Date.parse(observer.snapshot().startedAt)).not.toBeNaN();
+});
+
+describe('subscriptions event', () => {
+  async function started() {
+    const stub = stubGateway(['orders']);
+    const store = new MessageStore({ maxMessages: 100, maxBytes: 1_000_000 });
+    observer = new Observer(stub.gateway, store, config, { pollMs: 15 });
+    const events: SubscriptionDto[][] = [];
+    observer.on('subscriptions', (list: SubscriptionDto[]) => events.push(list));
+    return { stub, events, start: () => (observer as Observer).start() };
+  }
+  const settle = () => new Promise((r) => setTimeout(r, 150));
+
+  test('the list holds the user subscriptions only, sorted by id, and is in the snapshot', async () => {
+    const { stub, events, start } = await started();
+    stub.users.set('b-worker', sub('b-worker', 'orders'));
+    stub.users.set('a-worker', sub('a-worker', 'orders', { ackDeadlineSeconds: 30 }));
+    start();
+    await waitFor(() => events.length >= 1, 2000, 'the first list');
+
+    expect(events[0]?.map((s) => s.id)).toEqual(['a-worker', 'b-worker']);
+    expect(observer?.snapshot().subscriptions.map((s) => s.id)).toEqual(['a-worker', 'b-worker']);
+    expect(events.flat().some((s) => s.id.startsWith(TAP_PREFIX))).toBe(false);
+  });
+
+  test('an unchanged list emits nothing', async () => {
+    const { stub, events, start } = await started();
+    stub.users.set('w', sub('w', 'orders'));
+    start();
+    await waitFor(() => events.length === 1, 2000, 'the first list');
+    await settle();
+    expect(events).toHaveLength(1);
+  });
+
+  test('a changed ack deadline, a new subscription and a deleted one each emit once', async () => {
+    const { stub, events, start } = await started();
+    stub.users.set('w', sub('w', 'orders'));
+    start();
+    await waitFor(() => events.length === 1, 2000, 'the first list');
+
+    stub.users.set('w', sub('w', 'orders', { ackDeadlineSeconds: 60 }));
+    await waitFor(() => events.length === 2, 2000, 'the changed deadline');
+    expect(events[1]?.[0]?.ackDeadlineSeconds).toBe(60);
+
+    stub.users.set('x', sub('x', 'orders'));
+    await waitFor(() => events.length === 3, 2000, 'the new subscription');
+    expect(events[2]?.map((s) => s.id)).toEqual(['w', 'x']);
+
+    stub.users.delete('w');
+    await waitFor(() => events.length === 4, 2000, 'the deleted subscription');
+    expect(events[3]?.map((s) => s.id)).toEqual(['x']);
+
+    await settle();
+    expect(events).toHaveLength(4);
+  });
+
+  test('the list survives an emulator outage and is not re-emitted when it returns unchanged', async () => {
+    const { stub, events, start } = await started();
+    stub.users.set('w', sub('w', 'orders'));
+    start();
+    await waitFor(() => events.length === 1, 2000, 'the first list');
+
+    stub.control.down = true;
+    await waitFor(() => observer?.snapshot().status.state === 'waiting', 2000, 'the waiting state');
+    expect(observer?.snapshot().subscriptions.map((s) => s.id)).toEqual(['w']);
+
+    stub.control.down = false;
+    await waitFor(() => observer?.snapshot().status.state === 'connected', 2000, 'the emulator back');
+    await settle();
+    expect(events).toHaveLength(1);
+  });
 });

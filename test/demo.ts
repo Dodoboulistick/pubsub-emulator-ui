@@ -108,6 +108,39 @@ const [worker] = await (topics[0] as (typeof topics)[number]).createSubscription
 worker.on('message', (m) => m.ack());
 worker.on('error', () => {});
 
+// More subscriptions with every kind of config, so the Topics and Subscriptions screens have something
+// to show: a push one, a filtered one, and one with a dead-letter topic and a retry policy. The fake
+// emulator does not push or filter, so the pull ones just ack what they get.
+const extras: { close(): Promise<void> }[] = [];
+const [first, second, third] = topics;
+const lastTopic = topics[topics.length - 1] as (typeof topics)[number];
+if (first) {
+  await first.createSubscription('orders-webhook', {
+    pushEndpoint: 'http://localhost:9000/hooks/orders',
+    ackDeadlineSeconds: 60,
+  });
+}
+if (second) {
+  const [filtered] = await second.createSubscription('payments-refunds', {
+    filter: 'attributes.source = "billing" AND hasPrefix(attributes.version, "2")',
+    enableMessageOrdering: true,
+  });
+  filtered.on('message', (m) => m.ack());
+  filtered.on('error', () => {});
+  extras.push(filtered);
+}
+if (third) {
+  const [retrying] = await third.createSubscription('signup-welcome', {
+    ackDeadlineSeconds: 30,
+    deadLetterPolicy: { deadLetterTopic: lastTopic.name, maxDeliveryAttempts: 5 },
+    retryPolicy: { minimumBackoff: { seconds: 10 }, maximumBackoff: { seconds: 600 } },
+    expirationPolicy: { ttl: { seconds: 86_400 * 31 } },
+  });
+  retrying.on('message', (m) => m.ack());
+  retrying.on('error', () => {});
+  extras.push(retrying);
+}
+
 const app = await startApp({
   emulatorHost: emulator.host,
   projectId,
@@ -157,6 +190,7 @@ async function stop(): Promise<void> {
   setTimeout(() => process.exit(0), 5000).unref();
   clearInterval(publisher);
   await worker.close().catch(() => {});
+  await Promise.all(extras.map((s) => s.close().catch(() => {})));
   await app.stop().catch(() => {});
   await admin.close().catch(() => {});
   await emulator.stop().catch(() => {});

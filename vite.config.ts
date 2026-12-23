@@ -8,7 +8,9 @@ export default defineConfig({
   root: 'web',
   plugins: [react(), tailwindcss()],
   resolve: { tsconfigPaths: true },
-  build: { outDir: '../dist/web', emptyOutDir: true },
+  // The page is served from localhost, so its size is no cost; the default 500 kB warning would show
+  // on every `npm install` and `npm start`.
+  build: { outDir: '../dist/web', emptyOutDir: true, chunkSizeWarningLimit: 1500 },
   server: {
     proxy: { '/api': `http://127.0.0.1:${apiPort}` },
   },

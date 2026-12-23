@@ -5,17 +5,11 @@ import type {
   MessageDetailDto,
   MessageDto,
   Snapshot,
+  SubscriptionDto,
   TopicDto,
 } from '../shared/types.ts';
 import type { Config } from './config.ts';
-import {
-  type Gateway,
-  isTap,
-  type ListedSubscription,
-  type ReceivedMessage,
-  type TapStream,
-  tapName,
-} from './gateway.ts';
+import { type Gateway, isTap, type ReceivedMessage, type TapStream, tapName } from './gateway.ts';
 import { StatsAggregator } from './stats.ts';
 import { type MessageStore, toDto } from './store.ts';
 
@@ -26,7 +20,7 @@ const SNAPSHOT_PER_TOPIC = 200;
 const SEEN_LIMIT = 10_000;
 const CLOSE_TIMEOUT_MS = 1500;
 
-type Listed = ListedSubscription;
+type Listed = SubscriptionDto;
 
 /**
  * One topic's tap. The seen-ID set lives and dies with the handle: emulator message IDs are small
@@ -71,6 +65,8 @@ export class Observer extends EventEmitter {
   #handles = new Map<string, Handle>();
   #status: ConnectionStatus;
   #topics: TopicDto[] = [];
+  #subscriptions: SubscriptionDto[] = [];
+  #subscriptionsJson = '[]';
   #pending: MessageDto[] = [];
   #flushTimer: NodeJS.Timeout | undefined;
   #pollTimer: NodeJS.Timeout | undefined;
@@ -109,6 +105,7 @@ export class Observer extends EventEmitter {
       startedAt: this.#startedAt,
       status: this.#status,
       topics: this.#topics,
+      subscriptions: this.#subscriptions,
       messages,
       stats: this.#stats.snapshot(this.#subscriptionCount),
     };
@@ -159,8 +156,19 @@ export class Observer extends EventEmitter {
     this.#setStatus('connected');
     // The app's own taps are not the user's subscriptions and are never counted as such.
     const taps = listed.filter((s) => isTap(s.id));
-    this.#subscriptionCount = listed.length - taps.length;
+    const mine = listed.filter((s) => !isTap(s.id)).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    this.#subscriptionCount = mine.length;
+    this.#setSubscriptions(mine);
     await this.#reconcile(topicIds, taps);
+  }
+
+  /** Emits only when the serialized list differs from the last one. Push endpoints are never logged. */
+  #setSubscriptions(list: SubscriptionDto[]): void {
+    const json = JSON.stringify(list);
+    if (json === this.#subscriptionsJson) return;
+    this.#subscriptionsJson = json;
+    this.#subscriptions = list;
+    this.emit('subscriptions', list satisfies LiveEvents['subscriptions']);
   }
 
   /** The emulator cannot be listed: forget our handles without touching the emulator, keep what is shown. */

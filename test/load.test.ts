@@ -97,6 +97,7 @@ describe('load, client side', () => {
     startedAt: 'load',
     status: { state: 'connected', emulatorHost: 'h', projectId: 'p' },
     topics: topics.map((id) => ({ id, observingSince: null })),
+    subscriptions: [],
     messages: [],
     stats: {
       at: '2026-12-22T10:00:00.000Z',

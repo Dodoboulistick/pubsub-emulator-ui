@@ -174,6 +174,7 @@ describe('the feed routes', () => {
       startedAt: 's1',
       status: { state: 'connected', emulatorHost: 'h', projectId: 'p' },
       topics: [{ id: 'orders', observingSince: null }],
+      subscriptions: [],
       messages: [msg()],
       stats: {
         at: new Date().toISOString(),

@@ -4,6 +4,7 @@ import {
   formatCompact,
   formatCount,
   formatDateTimeMs,
+  formatDuration,
   formatRate,
   formatTime,
   formatTimeMs,
@@ -77,5 +78,16 @@ describe('shortId', () => {
     expect(shortId('12345678')).toBe('12345678');
     expect(shortId('123456789')).toBe('12345678\u2026');
     expect(shortId('')).toBe('');
+  });
+});
+
+describe('formatDuration', () => {
+  test('is seconds, and whole days as days', () => {
+    expect(formatDuration(10)).toBe('10 s');
+    expect(formatDuration(600)).toBe('600 s');
+    expect(formatDuration(86_400)).toBe('1 day');
+    expect(formatDuration(86_400 * 31)).toBe('31 days');
+    expect(formatDuration(86_400 + 1)).toBe('86,401 s');
+    expect(formatDuration(0)).toBe('0 s');
   });
 });

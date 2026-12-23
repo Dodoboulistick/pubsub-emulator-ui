@@ -9,7 +9,8 @@
   },
   "scripts": {
     "start": "node server/index.ts",
-    "prestart": "vite build",
+    "prepare": "vite build --logLevel warn",
+    "prestart": "vite build --logLevel warn",
     "build": "vite build",
     "dev": "concurrently -k -n api,web \"npm:dev:server\" \"npm:dev:web\"",
     "dev:server": "node --watch server/index.ts",

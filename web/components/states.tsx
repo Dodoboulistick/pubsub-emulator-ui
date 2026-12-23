@@ -1,24 +1,55 @@
 import { Link } from '@tanstack/react-router';
-import { ActivityIcon, EraserIcon, HashIcon, SearchXIcon } from 'lucide-react';
+import { ActivityIcon, EraserIcon, HashIcon, InboxIcon, SearchXIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { Skeleton } from '@/components/ui/skeleton';
 import { formatCount, formatTime } from '@/lib/format';
 
 /** Shown by the sidebar list and the dashboard table when the emulator has no topics. */
-export function NoTopics({ emulatorHost, projectId }: { emulatorHost: string; projectId: string }) {
+export function NoTopics({
+  emulatorHost,
+  projectId,
+  compact = false,
+}: {
+  emulatorHost: string;
+  projectId: string;
+  /** For the narrow sidebar: no icon, smaller heading and text. */
+  compact?: boolean;
+}) {
   return (
-    <Empty>
+    <Empty className={compact ? 'gap-2 p-2' : undefined}>
       <EmptyHeader>
-        <EmptyMedia variant="icon">
-          <HashIcon className="size-5" aria-hidden="true" />
-        </EmptyMedia>
-        <EmptyTitle className="text-lg font-semibold">No topics yet</EmptyTitle>
-        <EmptyDescription>
+        {!compact && (
+          <EmptyMedia variant="icon">
+            <HashIcon className="size-5" aria-hidden="true" />
+          </EmptyMedia>
+        )}
+        <EmptyTitle className={compact ? 'text-sm font-semibold' : 'text-lg font-semibold'}>
+          No topics yet
+        </EmptyTitle>
+        <EmptyDescription className={compact ? 'text-xs' : undefined}>
           Topics show up here as soon as an app creates one on{' '}
           <span className="font-mono text-xs">{emulatorHost}</span> in project{' '}
           <span className="font-mono text-xs">{projectId}</span>. If your apps use another project, restart
           with --project &lt;id&gt;.
+        </EmptyDescription>
+      </EmptyHeader>
+    </Empty>
+  );
+}
+
+/** Shown by the Subscriptions page when the emulator has none besides the UI's own taps. */
+export function NoSubscriptions() {
+  return (
+    <Empty>
+      <EmptyHeader>
+        <EmptyMedia variant="icon">
+          <InboxIcon className="size-5" aria-hidden="true" />
+        </EmptyMedia>
+        <EmptyTitle className="text-lg font-semibold">No subscriptions</EmptyTitle>
+        <EmptyDescription>
+          Your apps create subscriptions on the emulator and they appear here. The UI's own tap subscriptions
+          are hidden.
         </EmptyDescription>
       </EmptyHeader>
     </Empty>
@@ -130,7 +161,7 @@ export function TopicNotFound({ topicId }: { topicId: string }) {
           <span className="font-mono text-xs">{topicId}</span> no longer exists on the emulator.
         </EmptyDescription>
       </EmptyHeader>
-      <Button variant="outline" size="sm" render={<Link to="/" />}>
+      <Button variant="outline" size="sm" render={<Link to="/topics" />}>
         Back to topics
       </Button>
     </Empty>

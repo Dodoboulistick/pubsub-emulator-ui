@@ -1,6 +1,7 @@
 // The only module that imports @google-cloud/pubsub. Everything else talks to the Gateway interface.
 import { createHash } from 'node:crypto';
 import { PubSub } from '@google-cloud/pubsub';
+import type { SubscriptionDto } from '../shared/types.ts';
 
 export const TAP_PREFIX = 'pubsub-ui-tap--';
 const MAX_NAME = 255;
@@ -17,14 +18,12 @@ export type ReceivedMessage = {
   data: Buffer;
 };
 
-export type ListedSubscription = { id: string; topicId: string | null };
-
 export type TapStream = { close(): Promise<void> };
 
 export interface Gateway {
   listTopicIds(): Promise<string[]>;
   /** Every subscription, the app's own taps included; tell them apart with isTap. */
-  listSubscriptions(): Promise<ListedSubscription[]>;
+  listSubscriptions(): Promise<SubscriptionDto[]>;
   createTap(topicId: string): Promise<void>;
   deleteTap(tapId: string): Promise<void>;
   openTap(tapId: string, onMessage: (m: ReceivedMessage) => void, onError: (e: Error) => void): TapStream;
@@ -44,6 +43,65 @@ export function tapName(topicId: string): string {
 
 function lastSegment(name: string): string {
   return name.slice(name.lastIndexOf('/') + 1);
+}
+
+/** Seconds of a Duration whose `seconds` may be a number, a string or a Long; null when absent or zero. */
+function durationSeconds(d: { seconds?: unknown; nanos?: unknown } | null | undefined): number | null {
+  if (!d) return null;
+  const n = Number(d.seconds ?? 0);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/** The short ID of a topic in this project, the whole resource name of one in another project. */
+function topicRef(name: string | null | undefined, projectId: string): string | null {
+  if (!name) return null;
+  const prefix = `projects/${projectId}/topics/`;
+  return name.startsWith(prefix) ? name.slice(prefix.length) : name;
+}
+
+type Metadata = {
+  name?: string | null;
+  topic?: string | null;
+  pushConfig?: { pushEndpoint?: string | null } | null;
+  ackDeadlineSeconds?: number | null;
+  enableMessageOrdering?: boolean | null;
+  filter?: string | null;
+  deadLetterPolicy?: { deadLetterTopic?: string | null; maxDeliveryAttempts?: number | null } | null;
+  retryPolicy?: { minimumBackoff?: unknown; maximumBackoff?: unknown } | null;
+  retainAckedMessages?: boolean | null;
+  expirationPolicy?: { ttl?: { seconds?: unknown } | null } | null;
+};
+
+/**
+ * What the emulator returned for one subscription, with everything it left out or left empty as null.
+ * Durations arrive as objects whose seconds are strings.
+ */
+export function toSubscriptionDto(
+  name: string,
+  meta: Metadata | undefined,
+  projectId: string,
+): SubscriptionDto {
+  const m = meta ?? {};
+  const topic = m.topic;
+  const dead = m.deadLetterPolicy;
+  const deadLetter = topicRef(dead?.deadLetterTopic, projectId);
+  const attempts = Number(dead?.maxDeliveryAttempts ?? 0);
+  const retry = m.retryPolicy;
+  const ack = Number(m.ackDeadlineSeconds ?? 0);
+  return {
+    id: lastSegment(name),
+    topicId: topic && lastSegment(topic) !== DELETED_TOPIC ? lastSegment(topic) : null,
+    pushEndpoint: m.pushConfig?.pushEndpoint || null,
+    ackDeadlineSeconds: ack > 0 ? ack : null,
+    ordering: m.enableMessageOrdering === true,
+    filter: m.filter || null,
+    deadLetterTopic: deadLetter,
+    maxDeliveryAttempts: deadLetter !== null && attempts > 0 ? attempts : null,
+    retryMinSeconds: durationSeconds(retry?.minimumBackoff as never),
+    retryMaxSeconds: durationSeconds(retry?.maximumBackoff as never),
+    retainAcked: m.retainAckedMessages === true,
+    expirationSeconds: durationSeconds(m.expirationPolicy?.ttl),
+  };
 }
 
 function assertTap(tapId: string): void {
@@ -79,11 +137,7 @@ export function createGateway(opts: { projectId: string; emulatorHost: string })
 
     async listSubscriptions() {
       const [subs] = await pubsub.getSubscriptions({ autoPaginate: true, gaxOpts: ADMIN });
-      return subs.map((s): ListedSubscription => {
-        const topic = s.metadata?.topic;
-        const topicId = topic && lastSegment(topic) !== DELETED_TOPIC ? lastSegment(topic) : null;
-        return { id: lastSegment(s.name), topicId };
-      });
+      return subs.map((s) => toSubscriptionDto(s.name, s.metadata as Metadata | undefined, opts.projectId));
     },
 
     async createTap(topicId) {

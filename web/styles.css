@@ -147,6 +147,20 @@
   }
 }
 
+/* Under reduced motion nothing animates or transitions: the sheet slides, tooltips fade and the skeleton
+   pulses are all reduced to an instant change. Unlayered on purpose: it beats every Tailwind utility
+   (those are in a layer) without !important. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms;
+    animation-iteration-count: 1;
+    transition-duration: 0.01ms;
+    scroll-behavior: auto;
+  }
+}
+
 /* The payload viewer (react-json-view-lite) in design tokens: keys foreground, strings accent,
    numbers, booleans and null muted, punctuation muted. */
 .pj-container {

@@ -1,7 +1,7 @@
 import type { Message } from '@google-cloud/pubsub';
 import { afterAll, beforeAll, expect, test } from 'vitest';
 import { startApp } from '../server/app.ts';
-import type { MessageDto, StatsDto } from '../shared/types.ts';
+import type { MessageDto, StatsDto, SubscriptionDto } from '../shared/types.ts';
 import { openEvents, startTarget, type Target, waitFor } from './helpers.ts';
 
 let target: Target;
@@ -105,6 +105,81 @@ test('a published message raises the stats counters, and the tap is not counted 
     // orders-worker counts, the app's own tap does not.
     expect(stats.subscriptionCount).toBe(1);
     expect(stats.buckets).toHaveLength(60);
+  } finally {
+    feed.close();
+  }
+});
+
+/** The latest list of user subscriptions on the stream: a snapshot or a `subscriptions` event. */
+function latestSubscriptions(feed: {
+  events: { event: string; data: unknown }[];
+}): SubscriptionDto[] | undefined {
+  for (const e of [...feed.events].reverse()) {
+    if (e.event === 'subscriptions') return e.data as SubscriptionDto[];
+    if (e.event === 'snapshot') return (e.data as { subscriptions: SubscriptionDto[] }).subscriptions;
+  }
+}
+
+test('a subscription an app creates arrives with its config, and the taps do not', async () => {
+  await target.admin.createTopic('orders-dead');
+  const orders = target.admin.topic('orders');
+  await orders.createSubscription('orders-audit', {
+    ackDeadlineSeconds: 30,
+    enableMessageOrdering: true,
+    filter: 'attributes.kind = "refund"',
+    deadLetterPolicy: {
+      deadLetterTopic: `projects/${target.projectId}/topics/orders-dead`,
+      maxDeliveryAttempts: 7,
+    },
+    retryPolicy: { minimumBackoff: { seconds: 5 }, maximumBackoff: { seconds: 60 } },
+  });
+  await orders.createSubscription('orders-plain');
+
+  const feed = await openEvents(`${app.url}/api/events`);
+  try {
+    const list = await waitFor(
+      () => {
+        const subs = latestSubscriptions(feed);
+        return subs?.some((s) => s.id === 'orders-audit') ? subs : undefined;
+      },
+      4000,
+      'the subscriptions with orders-audit',
+    );
+
+    expect(list.find((s) => s.id === 'orders-audit')).toEqual({
+      id: 'orders-audit',
+      topicId: 'orders',
+      pushEndpoint: null,
+      ackDeadlineSeconds: 30,
+      ordering: true,
+      filter: 'attributes.kind = "refund"',
+      deadLetterTopic: 'orders-dead',
+      maxDeliveryAttempts: 7,
+      retryMinSeconds: 5,
+      retryMaxSeconds: 60,
+      retainAcked: false,
+      expirationSeconds: null,
+    });
+    expect(list.find((s) => s.id === 'orders-plain')).toMatchObject({
+      topicId: 'orders',
+      pushEndpoint: null,
+      ordering: false,
+      filter: null,
+      deadLetterTopic: null,
+      maxDeliveryAttempts: null,
+      retryMinSeconds: null,
+      retryMaxSeconds: null,
+    });
+    expect(list.every((s) => !s.id.startsWith('pubsub-ui-tap--'))).toBe(true);
+    expect(list.map((s) => s.id)).toEqual([...list.map((s) => s.id)].sort());
+
+    // A change reaches the page without a reload.
+    await target.admin.subscription('orders-plain').delete();
+    await waitFor(
+      () => latestSubscriptions(feed)?.every((s) => s.id !== 'orders-plain'),
+      4000,
+      'orders-plain to disappear',
+    );
   } finally {
     feed.close();
   }

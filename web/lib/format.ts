@@ -52,3 +52,13 @@ export function formatBytes(n: number): string {
 export function shortId(id: string): string {
   return id.length > 8 ? `${id.slice(0, 8)}\u2026` : id;
 }
+
+/** `10 s`, and whole days as `1 day` or `31 days`. A number that is not a whole count of seconds is rounded. */
+export function formatDuration(seconds: number): string {
+  const n = Math.round(seconds);
+  if (n > 0 && n % 86_400 === 0) {
+    const days = n / 86_400;
+    return `${days} day${days === 1 ? '' : 's'}`;
+  }
+  return `${exact.format(n)} s`;
+}

@@ -11,6 +11,8 @@ import { type FeedSearch, parseFeedSearch } from './feed/search.ts';
 import type { FeedScope } from './live.ts';
 import { Dashboard } from './pages/dashboard.tsx';
 import { FeedPage } from './pages/feed.tsx';
+import { parseSubscriptionsSearch, SubscriptionsPage } from './pages/subscriptions.tsx';
+import { TopicsPage } from './pages/topics.tsx';
 
 const ALL: FeedScope = { kind: 'all' };
 
@@ -34,6 +36,12 @@ export function createAppRouter(options: { history?: RouterHistory; root?: Route
       );
       return <FeedPage scope={ALL} search={search} onSearchChange={onSearchChange} />;
     },
+  });
+
+  const topicsRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/topics',
+    component: TopicsPage,
   });
 
   const topicRoute = createRoute({
@@ -60,8 +68,29 @@ export function createAppRouter(options: { history?: RouterHistory; root?: Route
     },
   });
 
+  const subscriptionsRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/subscriptions',
+    validateSearch: parseSubscriptionsSearch,
+    component: function SubscriptionsRoute() {
+      const { s } = subscriptionsRoute.useSearch();
+      const navigate = subscriptionsRoute.useNavigate();
+      const onSelect = useCallback(
+        (name: string | null) => navigate({ search: name === null ? {} : { s: name }, replace: true }),
+        [navigate],
+      );
+      return <SubscriptionsPage selected={s ?? null} onSelect={onSelect} />;
+    },
+  });
+
   return createRouter({
-    routeTree: rootRoute.addChildren([dashboardRoute, feedRoute, topicRoute]),
+    routeTree: rootRoute.addChildren([
+      dashboardRoute,
+      feedRoute,
+      topicsRoute,
+      topicRoute,
+      subscriptionsRoute,
+    ]),
     history: options.history,
   });
 }

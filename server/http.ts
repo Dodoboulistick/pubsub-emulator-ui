@@ -116,12 +116,14 @@ export function createHttpApp(observer: LiveSource, webRoot: string): Hono {
 
       const onStatus = (p: LiveEvents['status']) => send('status', p);
       const onTopics = (p: LiveEvents['topics']) => send('topics', p);
+      const onSubscriptions = (p: LiveEvents['subscriptions']) => send('subscriptions', p);
       const onMessages = (p: LiveEvents['messages']) => send('messages', p);
       const onStats = (p: LiveEvents['stats']) => send('stats', p);
 
       // Subscribe before taking the snapshot so no message falls between the two.
       observer.on('status', onStatus);
       observer.on('topics', onTopics);
+      observer.on('subscriptions', onSubscriptions);
       observer.on('messages', onMessages);
       observer.on('stats', onStats);
       const heartbeat = setInterval(() => {
@@ -134,6 +136,7 @@ export function createHttpApp(observer: LiveSource, webRoot: string): Hono {
       clearInterval(heartbeat);
       observer.off('status', onStatus);
       observer.off('topics', onTopics);
+      observer.off('subscriptions', onSubscriptions);
       observer.off('messages', onMessages);
       observer.off('stats', onStats);
     });

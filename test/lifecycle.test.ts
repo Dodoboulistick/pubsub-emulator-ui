@@ -220,4 +220,37 @@ describe('listing taps', () => {
       await target.stop();
     }
   });
+
+  test('listSubscriptions maps push, a foreign dead-letter topic, retain and expiration to the DTO', async () => {
+    const target = await startTarget();
+    const gateway = createGateway({ projectId: target.projectId, emulatorHost: target.host });
+    try {
+      await target.admin.createTopic('events');
+      await target.admin.topic('events').createSubscription('events-push', {
+        pushEndpoint: 'http://localhost:9999/hook',
+        retainAckedMessages: true,
+        expirationPolicy: { ttl: { seconds: 86_400 * 31 } },
+        deadLetterPolicy: { deadLetterTopic: 'projects/elsewhere/topics/dead', maxDeliveryAttempts: 5 },
+      });
+
+      const listed = await gateway.listSubscriptions();
+      expect(listed.find((s) => s.id === 'events-push')).toEqual({
+        id: 'events-push',
+        topicId: 'events',
+        pushEndpoint: 'http://localhost:9999/hook',
+        ackDeadlineSeconds: 10,
+        ordering: false,
+        filter: null,
+        deadLetterTopic: 'projects/elsewhere/topics/dead',
+        maxDeliveryAttempts: 5,
+        retryMinSeconds: null,
+        retryMaxSeconds: null,
+        retainAcked: true,
+        expirationSeconds: 86_400 * 31,
+      });
+    } finally {
+      await gateway.close();
+      await target.stop();
+    }
+  });
 });
