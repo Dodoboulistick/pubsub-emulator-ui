@@ -12,6 +12,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { Textarea } from '@/components/ui/textarea';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { failureText, publishMessage, UNREACHABLE } from '@/lib/api';
+import { shortId } from '@/lib/format';
 import {
   type AttributeRow,
   type DraftErrors,
@@ -24,7 +25,7 @@ import {
   validateDraft,
   visibleErrors,
 } from '@/lib/publish-draft';
-import { closePanel, resetDraft, updateDraft, useUi } from '@/lib/ui-store';
+import { closePanel, markReplayed, type Panel, resetDraft, updateDraft, useUi } from '@/lib/ui-store';
 import { cn } from '@/lib/utils';
 import type { SubscriptionDto } from '../../shared/types.ts';
 import { formatJson } from '../feed/payload.ts';
@@ -70,18 +71,28 @@ export type PublishFormViewProps = {
   onSubmit: () => void;
   pickerRef?: Ref<HTMLInputElement>;
   textareaRef?: Ref<HTMLTextAreaElement>;
+  /** Why the form is in Base64, shown under the mode toggle while it is. */
+  base64Notice?: string;
+  /** Leave the picker empty for a topic that is not listed, instead of naming it. */
+  hideGoneTopic?: boolean;
 };
 
-type PayloadFieldProps = Pick<PublishFormViewProps, 'draft' | 'onChange' | 'onBlur' | 'textareaRef'> & {
-  error: string | undefined;
-};
+type PayloadFieldProps = Pick<
+  PublishFormViewProps,
+  'draft' | 'onChange' | 'onBlur' | 'textareaRef' | 'base64Notice'
+> & { error: string | undefined };
 
-function PayloadField({ draft, error, onChange, onBlur, textareaRef }: PayloadFieldProps) {
+function PayloadField({ draft, error, onChange, onBlur, textareaRef, base64Notice }: PayloadFieldProps) {
   const status = payloadStatus(draft);
   // Base64 that does not decode is an error as soon as it is typed.
   const invalid = error ?? (status?.tone === 'error' ? status.text : undefined);
   const line = invalid ?? status?.text;
   const textAllowed = textModeAllowed(draft);
+  // One line under the toggle: the notice says the same as the reason Text is off, and more.
+  let toggleNote = draft.mode === 'base64' ? base64Notice : undefined;
+  if (toggleNote === undefined && !textAllowed && status?.tone !== 'error') {
+    toggleNote = 'These bytes cannot be edited as text without changing them.';
+  }
   return (
     <Field>
       <div className="flex items-center gap-2">
@@ -114,11 +125,7 @@ function PayloadField({ draft, error, onChange, onBlur, textareaRef }: PayloadFi
           <ToggleGroupItem value="base64">Base64</ToggleGroupItem>
         </ToggleGroup>
       </div>
-      {!textAllowed && status?.tone !== 'error' && (
-        <FieldDescription className="text-xs">
-          These bytes cannot be edited as text without changing them.
-        </FieldDescription>
-      )}
+      {toggleNote !== undefined && <FieldDescription className="text-xs">{toggleNote}</FieldDescription>}
       <Textarea
         id={ID.payload}
         ref={textareaRef}
@@ -261,18 +268,18 @@ export function PublishFormView({
   onSubmit,
   pickerRef,
   textareaRef,
+  base64Notice,
+  hideGoneTopic,
 }: PublishFormViewProps) {
+  // A topic that is gone is as good as none picked: nothing can be said about who receives it.
+  const listed = draft.topicId !== null && topics.includes(draft.topicId) ? draft.topicId : null;
   return (
     <PanelContent
       error={failure && <RequestError>{failure}</RequestError>}
       footer={
         <>
           <div className="mr-auto flex min-w-0 flex-col gap-1">
-            <FanOutLine
-              // A topic that is gone is as good as none picked: nothing can be said about who receives it.
-              topicId={draft.topicId !== null && topics.includes(draft.topicId) ? draft.topicId : null}
-              subscriptions={subscriptions}
-            />
+            <FanOutLine topicId={listed} subscriptions={subscriptions} />
             {blocked !== null && <p className="text-xs text-warning [overflow-wrap:anywhere]">{blocked}</p>}
           </div>
           <Button className="shrink-0" onClick={onSubmit} disabled={pending || blocked !== null}>
@@ -290,7 +297,7 @@ export function PublishFormView({
           id={ID.topic}
           inputRef={pickerRef}
           topics={topics}
-          value={draft.topicId}
+          value={hideGoneTopic ? listed : draft.topicId}
           onChange={(topicId) => onChange({ topicId })}
           onBlur={() => onBlur(errorField.topic)}
           invalid={errors.topic !== undefined}
@@ -308,6 +315,7 @@ export function PublishFormView({
         onChange={onChange}
         onBlur={onBlur}
         textareaRef={textareaRef}
+        base64Notice={base64Notice}
       />
       <AttributesField draft={draft} errors={errors.attributes} onChange={onChange} onBlur={onBlur} />
       <Field>
@@ -335,10 +343,20 @@ export function PublishFormView({
   );
 }
 
-/** The publish panel on the right. Mounted once; what is typed stays while it is closed. */
+/**
+ * The publish panel on the right, for a new message and for edit and republish. Mounted once; the draft
+ * of a new message stays while it is closed.
+ */
 export function PublishPanel() {
-  const open = useUi((s) => s.panel?.kind === 'publish');
-  const draft = useUi((s) => s.draft);
+  const panel = useUi((s) => s.panel);
+  const shared = useUi((s) => s.draft);
+  // What was shown last, so that the panel does not change its content while it slides away.
+  const last = useRef<Panel>({ kind: 'publish' });
+  if (panel) last.current = panel;
+  const open = panel !== null;
+  const republish = last.current.kind === 'republish' ? last.current : null;
+  const draft = republish ? republish.draft : shared;
+  const source = republish?.source;
   const topics = useLive((s) => s.topics);
   const subscriptions = useLive((s) => s.subscriptions);
   const blocked = useLive(blockedReason);
@@ -354,6 +372,8 @@ export function PublishPanel() {
 
   const topicIds = topics.map((t) => t.id);
   const errors = validateDraft(draft, topicIds);
+  // The topic of the message can be gone before the form is even seen: say so from the start.
+  const gone = republish !== null && draft.topicId !== null && !topicIds.includes(draft.topicId);
 
   // A panel that is opened again starts without field errors.
   useEffect(() => {
@@ -361,6 +381,10 @@ export function PublishPanel() {
     setShown(new Set());
     setAnnouncement('');
   }, [open]);
+
+  // A failure belongs to the form it happened in.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset when another form is shown
+  useEffect(() => setFailure(null), [source]);
 
   const show = (...fields: string[]) => setShown((before) => new Set([...before, ...fields]));
 
@@ -394,33 +418,46 @@ export function PublishPanel() {
     const result = await publishMessage(topicId, toPublishRequest(draft));
     inFlight.current = false;
     setPending(false);
+    // The panel may show another form by now, and the reply is about the one that was sent.
+    const now = useUi.getState().panel;
+    const stillShown = (now?.kind === 'republish' ? now.source : undefined) === source;
+    const notify = (text: string) =>
+      toast(<span className="min-w-0 [overflow-wrap:anywhere]">{text}</span>, { position: 'bottom-left' });
     if (!result.ok) {
-      setFailure(failureText(result.failure, `Could not publish to ${topicId}.`));
+      const text = failureText(result.failure, `Could not publish to ${topicId}.`);
+      if (stillShown) setFailure(text);
+      else notify(text);
       return;
     }
+    // Only a copy of a message is marked, never a new one.
+    if (source) markReplayed(result.value.topicId, result.value.messageId);
     const text = `Published ${result.value.messageId} to ${topicId}`;
-    setAnnouncement(text);
-    toast(<span className="min-w-0 [overflow-wrap:anywhere]">{text}</span>, { position: 'bottom-left' });
+    if (stillShown) setAnnouncement(text);
+    notify(text);
   };
 
   return (
     <SidePanel
       open={open}
-      title="Publish message"
+      title={republish ? 'Edit and republish' : 'Publish message'}
+      subtitle={republish && `From message ${shortId(republish.source.messageId)}`}
       headerAction={
-        <Button
-          variant="ghost"
-          onClick={() => {
-            resetDraft();
-            setShown(new Set());
-            setFailure(null);
-            setAnnouncement('');
-          }}
-        >
-          Reset form
-        </Button>
+        // Reset form empties the shared draft, which this form is not.
+        !republish && (
+          <Button
+            variant="ghost"
+            onClick={() => {
+              resetDraft();
+              setShown(new Set());
+              setFailure(null);
+              setAnnouncement('');
+            }}
+          >
+            Reset form
+          </Button>
+        )
       }
-      initialFocus={() => (draft.topicId === null ? picker.current : textarea.current)}
+      initialFocus={() => (draft.topicId === null || gone ? picker.current : textarea.current)}
       onSubmit={submit}
       onClose={closePanel}
     >
@@ -429,7 +466,7 @@ export function PublishPanel() {
         topics={topicIds}
         subscriptions={subscriptions}
         blocked={blocked}
-        errors={visibleErrors(errors, shown)}
+        errors={visibleErrors(errors, gone ? new Set([...shown, errorField.topic]) : shown)}
         failure={failure}
         announcement={announcement}
         pending={pending}
@@ -441,6 +478,8 @@ export function PublishPanel() {
         onSubmit={submit}
         pickerRef={picker}
         textareaRef={textarea}
+        base64Notice={republish?.startedInBase64 ? 'Opened in Base64 to keep the exact bytes.' : undefined}
+        hideGoneTopic={republish !== null}
       />
     </SidePanel>
   );

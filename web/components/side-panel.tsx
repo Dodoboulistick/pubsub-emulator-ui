@@ -1,6 +1,6 @@
 import type { ComponentProps, KeyboardEvent, ReactNode } from 'react';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
-import { panelOpener } from '@/lib/ui-store';
+import { panelOpener, panelReturnFocus } from '@/lib/ui-store';
 
 export type SidePanelProps = {
   open: boolean;
@@ -21,7 +21,13 @@ export type SidePanelProps = {
 };
 
 /** Back to the control that opened the panel, or to the page's fallback when that one is gone. */
-function returnFocus(): HTMLElement | true {
+function returnFocus(): HTMLElement | boolean {
+  const back = panelReturnFocus();
+  if (back) {
+    // A frame later, so that the closing panel does not take focus away again.
+    requestAnimationFrame(back);
+    return false;
+  }
   const opener = panelOpener();
   if (opener?.isConnected && opener !== document.body) return opener;
   return document.querySelector<HTMLElement>('[data-focus-fallback]') ?? true;

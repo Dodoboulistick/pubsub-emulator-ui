@@ -130,6 +130,17 @@ export class Observer extends EventEmitter {
     return { topicId, messageId: await this.#gateway.publish(topicId, message) };
   }
 
+  /**
+   * Publishes a held message again, from its stored bytes and with nothing added. A seq restarts with
+   * this server, so the message ID must match too; undefined when this server does not hold that message.
+   */
+  async replay(seq: number, messageId: string): Promise<PublishedDto | undefined> {
+    const stored = this.#store.get(seq);
+    if (stored?.messageId !== messageId) return undefined;
+    const { topicId, data, attributes, orderingKey } = stored;
+    return this.publish(topicId, { data, attributes, orderingKey });
+  }
+
   /** Ends the loop, waits for a running reconcile, closes the streams, then deletes every tap. */
   async stop(): Promise<void> {
     this.#stopped = true;

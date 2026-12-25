@@ -66,6 +66,15 @@ export function parsePublish(body: unknown): OutgoingMessage {
   return { data, attributes, orderingKey };
 }
 
+/** The body of a replay request: the ID of the message the page means. */
+export function parseReplay(body: unknown): string {
+  const messageId = isPlainObject(body) ? body.messageId : undefined;
+  if (typeof messageId !== 'string' || messageId === '') {
+    throw new CommandError(400, 'messageId must be text.');
+  }
+  return messageId;
+}
+
 /** gRPC codes whose text is long and unclear: cancelled, deadline exceeded and unavailable. */
 const NO_ANSWER = new Set([1, 4, 14]);
 

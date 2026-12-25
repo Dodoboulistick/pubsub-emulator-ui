@@ -4,8 +4,9 @@ import type { Message } from '@google-cloud/pubsub';
 import { PubSub } from '@google-cloud/pubsub';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { startApp } from '../server/app.ts';
-import type { MessageDto, PublishedDto, Snapshot, TopicDto } from '../shared/types.ts';
-import { emptyDraft, toPublishRequest } from '../web/lib/publish-draft.ts';
+import { createHttpApp, type LiveSource } from '../server/http.ts';
+import type { MessageDetailDto, MessageDto, PublishedDto, Snapshot, TopicDto } from '../shared/types.ts';
+import { draftFromMessage, emptyDraft, toPublishRequest } from '../web/lib/publish-draft.ts';
 import { startFakeEmulator } from './fake-emulator.ts';
 import { openEvents, startTarget, type Target, waitFor } from './helpers.ts';
 
@@ -248,6 +249,170 @@ describe('POST /api/topics/:topicId/messages', () => {
     await target.admin.topic('late').create();
     const res = await publish('late', body);
     expect(res.status, res.body).toBe(200);
+  });
+});
+
+const GONE = 'This message is no longer in memory, so its original bytes cannot be replayed.';
+
+/** What an app can tell two deliveries of the same message apart by, without the ID and the time. */
+const sent = (m: Message) => ({
+  data: m.data.toString('base64'),
+  attributes: { ...m.attributes },
+  orderingKey: m.orderingKey ?? '',
+});
+
+describe('POST /api/messages/:seq/replay', () => {
+  let target: Target;
+  let app: Awaited<ReturnType<typeof startApp>>;
+  let feed: Events;
+
+  const replay = (seq: number | string, body: unknown, headers?: Record<string, string>) =>
+    post(`${app.url}/api/messages/${seq}/replay`, JSON.stringify(body), headers);
+  const inFeed = (messageId: string) =>
+    waitFor(() => seenOn(feed).find((m) => m.messageId === messageId), 3000, 'the message on /api/events');
+
+  /** A topic with an app subscription, watched by the UI. */
+  async function watched(topicId: string) {
+    await target.admin.topic(topicId).create();
+    const sub = await appSubscription(target, topicId, `${topicId}-worker`, true);
+    await waitFor(() => observedOn(feed, topicId), 5000, `${topicId} to be observed`);
+    return sub;
+  }
+
+  beforeAll(async () => {
+    target = await startTarget();
+    app = await startApp(appConfig(target.host, target.projectId));
+    feed = await openEvents(`${app.url}/api/events`);
+  });
+
+  afterAll(async () => {
+    feed?.close();
+    await app?.stop();
+    await target.stop();
+  });
+
+  test('the app receives the same bytes, attributes and ordering key again, under a new ID', async () => {
+    const sub = await watched('replayed');
+    const producer = target.admin.topic('replayed', { messageOrdering: true });
+    const cases: [string, Buffer, Record<string, string>, string][] = [
+      ['binary', Buffer.from([0xff, 0x00, 0x0d, 0x0a]), { kind: 'binary' }, 'k1'],
+      ['CRLF', Buffer.from('a\r\nb'), {}, 'k2'],
+      ['byte order mark', Buffer.from('\ufeff{"a":1}'), { kind: 'bom' }, ''],
+      ['plain text', Buffer.from('just text'), { source: 'app', empty: '', lines: 'a\nb' }, 'k3'],
+      ['no payload', Buffer.alloc(0), { only: 'attributes' }, ''],
+      ['longer than the preview', Buffer.alloc(30 * 1024, 'x'), {}, 'k4'],
+    ];
+    try {
+      for (const [what, data, attributes, orderingKey] of cases) {
+        const originalId = await producer.publishMessage({
+          data,
+          attributes,
+          ...(orderingKey === '' ? {} : { orderingKey }),
+        });
+        const original = await inFeed(originalId);
+
+        const res = await replay(original.seq, { messageId: originalId });
+        expect(res.status, `${what}: ${res.body}`).toBe(200);
+        const reply = JSON.parse(res.body) as PublishedDto;
+        expect(reply.topicId).toBe('replayed');
+        expect(reply.messageId).not.toBe(originalId);
+
+        const copy = await waitFor(
+          () => sub.received.find((m) => m.id === reply.messageId),
+          3000,
+          `the replay of ${what}`,
+        );
+        expect(sent(copy), what).toEqual({ data: data.toString('base64'), attributes, orderingKey });
+        expect((await inFeed(reply.messageId)).topicId).toBe('replayed');
+      }
+      expect(sub.received).toHaveLength(cases.length * 2);
+    } finally {
+      await sub.close();
+    }
+  });
+
+  test('a request that does not name a held message replays nothing', async () => {
+    const sub = await watched('held');
+    try {
+      const originalId = await target.admin.topic('held').publishMessage({ data: Buffer.from('once') });
+      const { seq } = await inFeed(originalId);
+      const right = { messageId: originalId };
+
+      expect(await replay(seq, { messageId: `${originalId}0` })).toEqual({ status: 404, body: GONE });
+      expect(await replay(999_999, right)).toEqual({ status: 404, body: GONE });
+      expect(await replay('abc', right)).toEqual({ status: 404, body: GONE });
+      for (const body of [{}, { messageId: '' }, { messageId: 7 }, null]) {
+        expect(await replay(seq, body), JSON.stringify(body)).toEqual({
+          status: 400,
+          body: 'messageId must be text.',
+        });
+      }
+      expect((await replay(seq, right, { origin: 'http://evil.example' })).status).toBe(403);
+      expect((await replay(seq, right, { 'content-type': 'text/plain' })).status).toBe(415);
+
+      // What the producer sends now comes after anything the requests above could have published.
+      const sentinel = await target.admin.topic('held').publishMessage({ data: Buffer.from('sentinel') });
+      await waitFor(() => sub.received.some((m) => m.id === sentinel), 3000, 'the sentinel');
+      expect(sub.received.map((m) => String(m.data))).toEqual(['once', 'sentinel']);
+    } finally {
+      await sub.close();
+    }
+  });
+
+  test('an edit-and-republish form left unchanged delivers the same message again', async () => {
+    const sub = await watched('edited');
+    const producer = target.admin.topic('edited', { messageOrdering: true });
+    const cases: [string, Buffer][] = [
+      ['binary', Buffer.from([0xff, 0x00, 0x0d, 0x0a])],
+      ['CRLF', Buffer.from('a\r\nb')],
+      ['byte order mark', Buffer.from('\ufeff{"a":1}')],
+      ['plain text', Buffer.from('just text')],
+    ];
+    const attributes = { source: 'app', empty: '', lines: 'a\nb' };
+    try {
+      for (const [what, data] of cases) {
+        const originalId = await producer.publishMessage({ data, attributes, orderingKey: 'k' });
+        const { seq } = await inFeed(originalId);
+        const detail = (await (await fetch(`${app.url}/api/messages/${seq}`)).json()) as MessageDetailDto;
+
+        // What the page does: the drawer's bytes into the form, and the form into a publish.
+        const draft = draftFromMessage(detail, new Uint8Array(Buffer.from(detail.data, 'base64')));
+        const res = await post(
+          `${app.url}/api/topics/edited/messages`,
+          JSON.stringify(toPublishRequest(draft)),
+        );
+        expect(res.status, `${what}: ${res.body}`).toBe(200);
+        const { messageId } = JSON.parse(res.body) as PublishedDto;
+
+        const copy = await waitFor(
+          () => sub.received.find((m) => m.id === messageId),
+          3000,
+          `the copy of ${what}`,
+        );
+        expect(sent(copy), what).toEqual({ data: data.toString('base64'), attributes, orderingKey: 'k' });
+      }
+    } finally {
+      await sub.close();
+    }
+  });
+
+  test('a topic that went away before the publish is 404 with its own text', async () => {
+    // The observer forgets a deleted topic's messages within a second, so this window is made by hand.
+    const source = {
+      replay: async () => {
+        throw Object.assign(new Error('5 NOT_FOUND: Topic not found'), { code: 5 });
+      },
+    };
+    const res = await createHttpApp(source as unknown as LiveSource, '/nonexistent').request(
+      '/api/messages/1/replay',
+      {
+        method: 'POST',
+        headers: { host: 'localhost', 'content-type': 'application/json' },
+        body: JSON.stringify({ messageId: '1' }),
+      },
+    );
+    expect(res.status).toBe(404);
+    expect(await res.text()).toBe('The topic no longer exists on the emulator.');
   });
 });
 

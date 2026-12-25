@@ -49,3 +49,8 @@ async function post<T>(path: string, body: unknown): Promise<ApiResult<T>> {
 export function publishMessage(topicId: string, request: PublishRequest): Promise<ApiResult<PublishedDto>> {
   return post(`/api/topics/${encodeURIComponent(topicId)}/messages`, request);
 }
+
+/** Publishes a held message again. The server takes the bytes from its own memory, never from the page. */
+export function replayMessage(seq: number, messageId: string): Promise<ApiResult<PublishedDto>> {
+  return post(`/api/messages/${seq}/replay`, { messageId });
+}

@@ -5,11 +5,11 @@ import { type Context, Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { streamSSE } from 'hono/streaming';
 import type { LiveEvents } from '../shared/types.ts';
-import { parsePublish, resourceId, toCommandError } from './commands.ts';
+import { CommandError, parsePublish, parseReplay, resourceId, toCommandError } from './commands.ts';
 import type { Observer } from './observer.ts';
 
-/** What the HTTP layer needs from the observer: a snapshot, one message by seq, publish, and the events. */
-export type LiveSource = Pick<Observer, 'snapshot' | 'message' | 'publish' | 'on' | 'off'>;
+/** What the HTTP layer needs from the observer: a snapshot, one message, publish, replay and the events. */
+export type LiveSource = Pick<Observer, 'snapshot' | 'message' | 'publish' | 'replay' | 'on' | 'off'>;
 
 const ALLOWED_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -20,6 +20,7 @@ const MAX_QUEUED_EVENTS = 200;
 const SEQ_PATTERN = /^[1-9]\d{0,14}$/;
 /** 10 MB is the largest Pub/Sub message, and base64 makes it a third longer. */
 const MAX_BODY = 16 * 1024 * 1024;
+const NOT_HELD = 'This message is no longer in memory, so its original bytes cannot be replayed.';
 
 /**
  * Runs one command on the JSON body of a request. A failure is answered with its status and one line of
@@ -97,6 +98,16 @@ export function createHttpApp(observer: LiveSource, webRoot: string): Hono {
     return command(c, `${topicId} no longer exists on the emulator.`, async (body) =>
       observer.publish(resourceId(topicId), parsePublish(body)),
     );
+  });
+
+  app.post('/api/messages/:seq/replay', (c) => {
+    const raw = c.req.param('seq');
+    return command(c, 'The topic no longer exists on the emulator.', async (body) => {
+      if (!SEQ_PATTERN.test(raw)) throw new CommandError(404, NOT_HELD);
+      const published = await observer.replay(Number(raw), parseReplay(body));
+      if (!published) throw new CommandError(404, NOT_HELD);
+      return published;
+    });
   });
 
   app.get('/api/topics', (c) => {

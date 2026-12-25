@@ -4,6 +4,7 @@ import { watchRecovery } from '@/components/connection';
 import { Toaster } from '@/components/ui/sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { initTheme, useTheme } from '@/lib/theme';
+import { watchReplayed } from '@/lib/ui-store';
 import { connectLive } from './live.ts';
 import { router } from './router.tsx';
 import './styles.css';
@@ -17,6 +18,7 @@ const root = document.getElementById('root');
 if (root) {
   initTheme();
   watchRecovery();
+  watchReplayed();
   connectLive();
   createRoot(root).render(
     <TooltipProvider>

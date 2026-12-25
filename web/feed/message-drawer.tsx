@@ -1,6 +1,7 @@
 import { CheckIcon, CopyIcon, XIcon } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { JsonView } from 'react-json-view-lite';
+import { ReplayedBadge } from '@/components/replayed-badge';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -10,6 +11,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { formatBytes, formatDateTimeMs, formatTimeMs } from '@/lib/format';
 import type { MessageDetailDto, MessageDto } from '../../shared/types.ts';
 import { type LiveState, useLive } from '../live.ts';
+import { MessageActions } from './message-actions.tsx';
 import {
   type Decoded,
   decodePayload,
@@ -369,10 +371,16 @@ export function MessageDrawerView({
   detail,
   onClose,
   closeRef,
+  actions,
+  badge,
 }: {
   detail: Detail;
   onClose: () => void;
   closeRef?: React.Ref<HTMLButtonElement>;
+  /** The action bar under the header, shown when there is a message. */
+  actions?: React.ReactNode;
+  /** Shown beside the title. */
+  badge?: React.ReactNode;
 }) {
   const { message, status } = detail;
   const attributes = message ? Object.entries(message.attributes) : [];
@@ -380,6 +388,7 @@ export function MessageDrawerView({
     <div className="flex h-full min-h-0 flex-col bg-background" data-testid="message-drawer">
       <header className="flex h-14 shrink-0 items-center gap-2 border-b px-4">
         <span className="text-sm font-semibold">Message</span>
+        {badge}
         {message && (
           <>
             <span
@@ -409,6 +418,7 @@ export function MessageDrawerView({
           <TooltipContent>Close message (Esc)</TooltipContent>
         </Tooltip>
       </header>
+      {message && actions}
       <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-auto p-4">
         {message ? (
           <>
@@ -487,11 +497,28 @@ export function MessageDrawer({
   seq,
   onClose,
   closeRef,
+  onEdit,
 }: {
   seq: number;
   onClose: () => void;
   closeRef?: React.Ref<HTMLButtonElement>;
+  /** Asked to change the message and send it again; it gets the whole payload. */
+  onEdit?: (message: MessageDto, bytes: Uint8Array) => void;
 }) {
   const detail = useMessageDetail(seq);
-  return <MessageDrawerView detail={detail} onClose={onClose} closeRef={closeRef} />;
+  const { message, bytes } = detail;
+  const edit =
+    onEdit &&
+    (() => {
+      if (message && bytes) onEdit(message, bytes);
+    });
+  return (
+    <MessageDrawerView
+      detail={detail}
+      onClose={onClose}
+      closeRef={closeRef}
+      actions={message && <MessageActions message={message} status={detail.status} onEdit={edit} />}
+      badge={message && <ReplayedBadge topicId={message.topicId} messageId={message.messageId} />}
+    />
+  );
 }

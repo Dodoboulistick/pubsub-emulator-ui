@@ -13,6 +13,7 @@ import {
 import { FeedRowCells } from '../web/feed/feed-list.tsx';
 import { FeedFooter, FeedToolbar } from '../web/feed/feed-toolbar.tsx';
 import { NO_FILTER, openView } from '../web/feed/feed-view.ts';
+import { markReplayed, useUi } from '../web/lib/ui-store.ts';
 import { initialLive, type LiveAction, reduceLive, useLive } from '../web/live.ts';
 import { createAppRouter } from '../web/router.tsx';
 import { openEvents, startTarget, type Target, waitFor } from './helpers.ts';
@@ -62,6 +63,26 @@ describe('FeedRowCells', () => {
     expect(out).toContain('>truncated<');
     expect(out).toContain('>orders<');
     expect(cells(msg())).not.toContain('>orders<');
+  });
+
+  test('a marked message starts its Payload cell with the replayed badge, and no other message has it', () => {
+    const marked = msg({ encoding: 'base64', preview: '/+8=', messageId: 'copy-1' });
+    expect(cells(marked)).not.toContain('replayed');
+
+    markReplayed(marked.topicId, marked.messageId);
+    // renderToStaticMarkup reads a store's initial state, so the mark is put there for this test.
+    const initial = useUi.getInitialState().replayed as Set<string>;
+    for (const key of useUi.getState().replayed) initial.add(key);
+    try {
+      const out = cells(marked);
+      expect(out).toContain('replayed');
+      expect(out.indexOf('replayed')).toBeLessThan(out.indexOf('>base64<'));
+      expect(cells(msg({ messageId: 'other' }))).not.toContain('replayed');
+      expect(cells({ ...marked, topicId: 'users' })).not.toContain('replayed');
+    } finally {
+      initial.clear();
+      useUi.setState({ replayed: new Set() });
+    }
   });
 
   test('a preview is one line with whitespace collapsed, and payload text is escaped', () => {

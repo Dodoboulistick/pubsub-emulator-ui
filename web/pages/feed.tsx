@@ -11,6 +11,8 @@ import {
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable';
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
 import { formatCount } from '@/lib/format';
+import { openRepublish } from '@/lib/ui-store';
+import type { MessageDto } from '../../shared/types.ts';
 import { FeedList, type FeedListHandle, isTypingTarget } from '../feed/feed-list.tsx';
 import { FeedFooter, FeedToolbar } from '../feed/feed-toolbar.tsx';
 import type { FeedFilter } from '../feed/feed-view.ts';
@@ -159,6 +161,20 @@ function FeedScreen({ scope, search, onSearchChange }: FeedPageProps) {
     return () => window.removeEventListener('keydown', onKey);
   }, [selected, wide, close]);
 
+  const edit = useCallback(
+    (message: MessageDto, bytes: Uint8Array) => {
+      if (wide) {
+        openRepublish(message, bytes);
+        return;
+      }
+      // Below 1024px the message is a sheet: it closes first, and focus later goes back to its row.
+      const { seq } = message;
+      onSearchChange({ m: undefined });
+      requestAnimationFrame(() => openRepublish(message, bytes, () => listRef.current?.focusRow(seq)));
+    },
+    [wide, onSearchChange],
+  );
+
   const feedColumn = (
     <div className="flex h-full min-h-0 flex-col">
       <FeedToolbar
@@ -229,7 +245,7 @@ function FeedScreen({ scope, search, onSearchChange }: FeedPageProps) {
           <>
             <ResizableHandle withHandle />
             <ResizablePanel id="drawer" defaultSize={480} minSize={360} maxSize={720}>
-              <MessageDrawer seq={selected} onClose={close} />
+              <MessageDrawer seq={selected} onClose={close} onEdit={edit} />
             </ResizablePanel>
           </>
         )}
@@ -243,7 +259,9 @@ function FeedScreen({ scope, search, onSearchChange }: FeedPageProps) {
             className="w-full gap-0 p-0 data-[side=right]:sm:max-w-[100vw]"
           >
             <SheetTitle className="sr-only">Message</SheetTitle>
-            {selected !== null && <MessageDrawer seq={selected} onClose={close} closeRef={closeRef} />}
+            {selected !== null && (
+              <MessageDrawer seq={selected} onClose={close} closeRef={closeRef} onEdit={edit} />
+            )}
           </SheetContent>
         </Sheet>
       )}

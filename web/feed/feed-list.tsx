@@ -1,6 +1,7 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { TagIcon } from 'lucide-react';
 import { memo, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { ReplayedBadge } from '@/components/replayed-badge';
 import { Badge } from '@/components/ui/badge';
 import { formatBytes, formatTimeMs, shortId } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -76,6 +77,7 @@ export const FeedRowCells = memo(function FeedRowCells({
         )}
       </td>
       <td className="flex min-w-0 items-center gap-1 font-mono text-xs">
+        <ReplayedBadge topicId={m.topicId} messageId={m.messageId} />
         {m.encoding === 'base64' && (
           <Badge variant="outline" className="shrink-0">
             base64
@@ -140,7 +142,9 @@ export function isTypingTarget(e: KeyboardEvent): boolean {
   if (!(target instanceof HTMLElement)) return false;
   return (
     target.isContentEditable ||
-    target.closest('input, textarea, select, [role="combobox"], [role="listbox"], [role="dialog"]') !== null
+    target.closest(
+      'input, textarea, select, [role="combobox"], [role="listbox"], [role="dialog"], [role="alertdialog"]',
+    ) !== null
   );
 }
 

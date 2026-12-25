@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import {
   draftBytes,
+  draftFromMessage,
   emptyDraft,
   errorField,
   type PublishDraft,
@@ -181,5 +182,64 @@ describe('toPublishRequest', () => {
     ];
     const request = toPublishRequest(draft({ attributes }));
     expect(JSON.stringify(request.attributes)).toBe('{"empty":"","__proto__":"kept"}');
+  });
+});
+
+const original = (over: Partial<Parameters<typeof draftFromMessage>[0]> = {}) => ({
+  topicId: 'orders',
+  attributes: {},
+  orderingKey: '',
+  ...over,
+});
+const utf8 = (text: string) => new TextEncoder().encode(text);
+
+describe('draftFromMessage', () => {
+  test('safe text opens in Text mode with exactly that text, byte order mark included', () => {
+    for (const text of ['{"a":1}', 'h\u00e9llo\tworld\n', '\ufeff{"a":1}', '\nstarts with a line break']) {
+      const draft = draftFromMessage(original(), utf8(text));
+      expect(draft.mode, JSON.stringify(text)).toBe('text');
+      expect(draft.payload).toBe(text);
+    }
+  });
+
+  test('CRLF, a control character or invalid UTF-8 opens in Base64', () => {
+    const cases = [utf8('a\r\nb'), utf8('bell\u0007'), new Uint8Array([0xff, 0x00, 0x0d, 0x0a])];
+    for (const bytes of cases) {
+      const draft = draftFromMessage(original(), bytes);
+      expect(draft.mode).toBe('base64');
+      expect(draft.payload).toBe(Buffer.from(bytes).toString('base64'));
+    }
+  });
+
+  test('the topic is preselected, and what the message does not have stays empty', () => {
+    expect(draftFromMessage(original(), new Uint8Array(0))).toEqual({
+      topicId: 'orders',
+      mode: 'text',
+      payload: '',
+      attributes: [],
+      orderingKey: '',
+    });
+  });
+
+  test('an unchanged form publishes the original bytes, attributes and ordering key', () => {
+    const attributes = Object.fromEntries([
+      ['lines', 'a\nb'],
+      ['empty', ''],
+      ['__proto__', 'kept'],
+    ]);
+    const cases = [
+      utf8('\ufeffplain'),
+      utf8('a\r\nb'),
+      new Uint8Array([0xff, 0x00, 0x0d, 0x0a]),
+      new Uint8Array(0),
+    ];
+    for (const bytes of cases) {
+      const draft = draftFromMessage(original({ attributes, orderingKey: 'user-7' }), bytes);
+      expect(validateDraft(draft, ['orders'])).toEqual({});
+      const request = toPublishRequest(draft);
+      expect(request.data).toBe(Buffer.from(bytes).toString('base64'));
+      expect(Object.entries(request.attributes)).toEqual(Object.entries(attributes));
+      expect(request.orderingKey).toBe('user-7');
+    }
   });
 });

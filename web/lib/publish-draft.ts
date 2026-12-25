@@ -1,6 +1,6 @@
 // The publish form as pure functions: its two modes, the bytes it will send, the status line, the
 // validation and the request. Bytes never change by accident: only typing and Format JSON change them.
-import type { PublishRequest } from '../../shared/types.ts';
+import type { MessageDto, PublishRequest } from '../../shared/types.ts';
 import { isSafeText, parseBase64, toBase64 } from '../feed/payload.ts';
 import { formatBytes } from './format.ts';
 
@@ -31,6 +31,27 @@ export const emptyDraft = (): PublishDraft => ({
   attributes: [],
   orderingKey: '',
 });
+
+/** ignoreBOM keeps a leading byte order mark in the text, so encoding it again gives the same bytes. */
+const textOf = (bytes: Uint8Array) => new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
+
+/**
+ * The form filled from a message. Sent unchanged it publishes the same bytes, attributes and ordering key:
+ * Text mode only when the bytes survive a textarea, otherwise Base64.
+ */
+export function draftFromMessage(
+  message: Pick<MessageDto, 'topicId' | 'attributes' | 'orderingKey'>,
+  bytes: Uint8Array,
+): PublishDraft {
+  const safe = isSafeText(bytes);
+  return {
+    topicId: message.topicId,
+    mode: safe ? 'text' : 'base64',
+    payload: safe ? textOf(bytes) : toBase64(bytes),
+    attributes: Object.entries(message.attributes).map(([key, value], i) => ({ id: i + 1, key, value })),
+    orderingKey: message.orderingKey,
+  };
+}
 
 /** The payload as it will be published, or null when it is not valid Base64. */
 export function draftBytes(draft: PublishDraft): Uint8Array | null {
@@ -74,8 +95,7 @@ export function switchMode(draft: PublishDraft, mode: PublishDraft['mode']): Pub
   }
   const bytes = parseBase64(draft.payload);
   if (!bytes || !isSafeText(bytes)) return draft;
-  // ignoreBOM keeps a leading byte order mark in the text.
-  return { ...draft, mode, payload: new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes) };
+  return { ...draft, mode, payload: textOf(bytes) };
 }
 
 const isBlank = (row: AttributeRow) => row.key === '' && row.value === '';
