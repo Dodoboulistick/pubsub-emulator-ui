@@ -8,7 +8,7 @@ const DELETED_TOPIC = '_deleted-topic_';
 
 type Field = { caption: string; value: string | null };
 
-/** Every config field the emulator returned, in the order of the UI-SPEC. The push endpoint only for push. */
+/** Every config field the emulator returned, in display order. The push endpoint only for push. */
 export function configFields(s: SubscriptionDto): Field[] {
   const duration = (n: number | null) => (n === null ? null : formatDuration(n));
   const fields: Field[] = [

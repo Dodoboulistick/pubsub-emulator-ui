@@ -45,7 +45,7 @@ function contrast(a: string, b: string): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-// Every text-on-surface pair of the UI-SPEC Color section. Success is a dot and never text, and destructive
+// Every text-on-surface pair of the color palette. Success is a dot and never text, and destructive
 // text sits on the page background only (4.8:1 in light; on the card tint it would fall to 4.4:1).
 const PAIRS: [string, string][] = [
   ['foreground', 'background'],
@@ -65,7 +65,7 @@ const PAIRS: [string, string][] = [
   ['destructive', 'background'],
   ['sidebar-accent-foreground', 'sidebar-accent'],
   ['popover-foreground', 'popover'],
-  // Phase 3: the solid delete button, and muted text in panels and dialogs.
+  // The solid delete button, and muted text in panels and dialogs.
   ['background', 'destructive'],
   ['muted-foreground', 'popover'],
 ];

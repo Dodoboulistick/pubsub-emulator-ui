@@ -292,7 +292,7 @@ export function FeedList({
   return (
     <table
       ref={scroller}
-      // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: a table whose rows are focusable and selectable is a grid (UI-SPEC Accessibility)
+      // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: a table whose rows are focusable and selectable is a grid
       role="grid"
       aria-label={label}
       aria-rowcount={count + 1}

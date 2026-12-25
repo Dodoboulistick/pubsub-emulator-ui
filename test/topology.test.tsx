@@ -370,7 +370,7 @@ describe('the selected subscription', () => {
 });
 
 describe('the app', () => {
-  test('has the five routes of the UI-SPEC', () => {
+  test('has the five routes', () => {
     const router = createAppRouter({ history: createMemoryHistory(), root: () => null });
     expect(Object.keys(router.routesByPath).sort()).toEqual(
       ['/', '/feed', '/subscriptions', '/topics', '/topics/$topicId'].sort(),
