@@ -82,6 +82,24 @@ export function describeDetail(input: {
 }
 
 /**
+ * The fetched state that belongs to the message shown under this seq. A seq restarts with the server, so
+ * a payload fetched before a restart is dropped once the buffers hold another message with the same seq:
+ * `known` is that message, or undefined when only the server's reply can tell.
+ */
+export function currentFetched(
+  fetched: Fetched | null,
+  seq: number | null,
+  known: MessageDto | undefined,
+): Fetched | null {
+  if (!fetched || fetched.seq !== seq) return null;
+  if (fetched.status !== 'done' || !known) return fetched;
+  const { topicId, messageId, receivedAt } = fetched.dto;
+  // receivedAt too: the emulator's message IDs start again when it restarts along with the server.
+  const same = topicId === known.topicId && messageId === known.messageId && receivedAt === known.receivedAt;
+  return same ? fetched : null;
+}
+
+/**
  * The message behind a seq. It comes from the live buffer when it is there, and from the server only
  * when its payload is longer than the preview or the buffer does not hold it. What it holds stays when
  * the message later leaves the buffer, and a reply for another seq than the current one is ignored.
@@ -94,7 +112,7 @@ export function useMessageDetail(seq: number | null): Detail {
 
   const [fetched, setFetched] = useState<Fetched | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const mine = fetched && fetched.seq === seq ? fetched : null;
+  const mine = currentFetched(fetched, seq, found ?? remembered);
   const done = mine?.status === 'done' ? mine.dto : undefined;
 
   const message: MessageDto | undefined = found ?? remembered ?? done;

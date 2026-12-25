@@ -2,6 +2,7 @@
 import { request as httpRequest } from 'node:http';
 import type { Message } from '@google-cloud/pubsub';
 import { PubSub } from '@google-cloud/pubsub';
+import { status } from '@grpc/grpc-js';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { startApp } from '../server/app.ts';
 import { createHttpApp, type LiveSource } from '../server/http.ts';
@@ -437,6 +438,59 @@ describe.skipIf(process.env.E2E_EMULATOR_HOST)('publishing with the emulator sto
       const res = await post(url, body);
       expect(res).toEqual({ status: 503, body: 'The emulator did not answer.' });
       expect(Date.now() - startedAt).toBeLessThan(6000);
+    } finally {
+      await app.stop();
+      await admin.close();
+      await fake.stop();
+    }
+  });
+});
+
+describe('a publish that ran out of time or was cancelled', () => {
+  test.each([
+    ['publish', '/api/topics/orders/messages', { data: 'eA==', attributes: {} }],
+    ['replay', '/api/messages/1/replay', { messageId: '1' }],
+  ])('%s answers 504 and says the message may have been sent', async (name, path, body) => {
+    for (const code of [status.CANCELLED, status.DEADLINE_EXCEEDED]) {
+      const source = {
+        [name]: async () => {
+          throw Object.assign(new Error('no reply'), { code });
+        },
+      };
+      const res = await createHttpApp(source as unknown as LiveSource, '/nonexistent').request(path, {
+        method: 'POST',
+        headers: { host: 'localhost', 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      expect(res.status).toBe(504);
+      expect(await res.text()).toBe(
+        'The emulator did not answer in time. The message may have been sent; check the feed before retrying.',
+      );
+    }
+  });
+});
+
+// Only the in-process fake can be told to refuse a publish.
+describe.skipIf(process.env.E2E_EMULATOR_HOST)('publishing that the emulator refuses', () => {
+  test.each([
+    ['INTERNAL', status.INTERNAL],
+    ['RESOURCE_EXHAUSTED', status.RESOURCE_EXHAUSTED],
+  ])('%s is answered with the emulator text, after one call', async (_name, code) => {
+    let calls = 0;
+    const fake = await startFakeEmulator(0, {
+      refusePublish: () => {
+        calls += 1;
+        return { code, message: 'the publish was refused' };
+      },
+    });
+    const admin = new PubSub({ projectId: 'refusing', apiEndpoint: fake.host });
+    const app = await startApp(appConfig(fake.host, 'refusing'));
+    try {
+      await admin.topic('orders').create();
+      const body = JSON.stringify({ data: base64('x'), attributes: {} });
+      const res = await post(`${app.url}/api/topics/orders/messages`, body);
+      expect(res).toEqual({ status: 502, body: 'the publish was refused' });
+      expect(calls).toBe(1);
     } finally {
       await app.stop();
       await admin.close();

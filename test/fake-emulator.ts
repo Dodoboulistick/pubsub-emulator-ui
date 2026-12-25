@@ -63,7 +63,11 @@ export type FakeEmulator = { port: number; host: string; stop(): Promise<void> }
 /** Pass a port to restart an emulator on the address a previous one used; message IDs start again at 1. */
 export async function startFakeEmulator(
   listenPort = 0,
-  options: { deleteDelayMs?: number } = {},
+  options: {
+    deleteDelayMs?: number;
+    /** Called for every publish, which is then refused with what it returns. */
+    refusePublish?: () => { code: grpc.status; message: string };
+  } = {},
 ): Promise<FakeEmulator> {
   const topics = new Map<string, { name: string }>();
   const subs = new Map<string, Sub>();
@@ -133,6 +137,10 @@ export async function startFakeEmulator(
       { topic: string; messages: { data: Buffer; attributes: Attributes; orderingKey: string }[] },
       { messageIds: string[] }
     >(({ request }) => {
+      if (options.refusePublish) {
+        const { code, message } = options.refusePublish();
+        throw fail(code, message);
+      }
       if (!topics.has(request.topic)) throw fail(grpc.status.NOT_FOUND, 'topic not found');
       const ids: string[] = [];
       for (const m of request.messages) {

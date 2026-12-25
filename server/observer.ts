@@ -317,6 +317,10 @@ export class Observer extends EventEmitter {
       work.push(this.#attempt(topicId, () => this.#rebuild(topicId, existing, tapsById)));
     }
     await Promise.all(work);
+    // By what was listed, not only by handle: a delete whose reply was lost leaves a topic without one.
+    for (const { id } of this.#topics) {
+      if (!wanted.has(id)) this.#forget(id);
+    }
 
     const topics = [...topicIds]
       .sort()

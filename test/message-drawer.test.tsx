@@ -5,6 +5,7 @@ import { describe, expect, test } from 'vitest';
 import type { MessageDto } from '../shared/types.ts';
 import { TooltipProvider } from '../web/components/ui/tooltip.tsx';
 import {
+  currentFetched,
   type Detail,
   describeDetail,
   MessageDrawerView,
@@ -292,5 +293,23 @@ describe('untrusted content', () => {
     };
     walk(join(process.cwd(), 'web'));
     expect(hits).toEqual(['web/components/ui/chart.tsx']);
+  });
+});
+
+describe('currentFetched', () => {
+  const done = { seq: 7, status: 'done', dto: { ...msg(), data: 'eyJhIjoxfQ==' } } as const;
+
+  test('keeps a payload that belongs to the message shown, or when nothing else is known', () => {
+    expect(currentFetched(done, 7, msg())).toBe(done);
+    expect(currentFetched(done, 7, undefined)).toBe(done);
+    expect(currentFetched(done, 8, undefined)).toBeNull();
+    expect(currentFetched(null, 7, msg())).toBeNull();
+  });
+
+  test('drops a payload once another message has the same seq, as after a server restart', () => {
+    expect(currentFetched(done, 7, msg({ messageId: 'other' }))).toBeNull();
+    expect(currentFetched(done, 7, msg({ topicId: 'payments' }))).toBeNull();
+    // The emulator restarted too: the same topic and message ID, received at another time.
+    expect(currentFetched(done, 7, msg({ receivedAt: new Date(2026, 11, 23).toISOString() }))).toBeNull();
   });
 });

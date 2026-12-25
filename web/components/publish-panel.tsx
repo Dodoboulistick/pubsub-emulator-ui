@@ -377,10 +377,11 @@ export function PublishPanel() {
   // The topic of the message can be gone before the form is even seen: say so from the start.
   const gone = republish !== null && draft.topicId !== null && !topicIds.includes(draft.topicId);
 
-  // A panel that is opened again starts without field errors.
+  // A panel that is opened again starts without errors: an old failure may be about another topic.
   useEffect(() => {
     if (!open) return;
     setShown(new Set());
+    setFailure(null);
     setAnnouncement('');
   }, [open]);
 
@@ -422,7 +423,8 @@ export function PublishPanel() {
     setPending(false);
     // The panel may show another form by now, and the reply is about the one that was sent.
     const now = useUi.getState().panel;
-    const stillShown = (now?.kind === 'republish' ? now.source : undefined) === source;
+    // No source means a new message, which only the publish panel shows: not a closed or create panel.
+    const stillShown = source ? now?.kind === 'republish' && now.source === source : now?.kind === 'publish';
     const notify = (text: string) =>
       toast(<span className="min-w-0 [overflow-wrap:anywhere]">{text}</span>, { position: 'bottom-left' });
     if (!result.ok) {

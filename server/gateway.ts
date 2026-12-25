@@ -208,7 +208,8 @@ export function createGateway(opts: { projectId: string; emulatorHost: string })
       const topic = pubsub.topic(topicId, {
         messageOrdering: true,
         batching: { maxMessages: 1 },
-        gaxOpts: { timeout: 5000, maxRetries: 0 },
+        // `maxRetries: 0` would not do: google-gax then answers a retryable code with an error of its own.
+        gaxOpts: { timeout: 5000, retry: null },
       });
       return topic.publishMessage({
         data: message.data,

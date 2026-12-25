@@ -40,6 +40,27 @@ describe('DeleteTopicBody', () => {
   });
 });
 
+describe('DeleteTopicBody for a dead-letter topic', () => {
+  test('names the subscriptions that lose their dead-lettering, apart from the attached ones', () => {
+    const out = renderToStaticMarkup(
+      <DeleteTopicBody subscriptions={[]} deadLettering={['orders-worker']} />,
+    );
+    expect(lines(out)).toEqual([
+      'No subscriptions are attached to it.',
+      '1 subscription uses it as its dead-letter topic and can no longer move failed messages there:',
+      'orders-worker',
+      TAIL,
+    ]);
+  });
+
+  test('uses the plural for more than one', () => {
+    const out = renderToStaticMarkup(<DeleteTopicBody subscriptions={[]} deadLettering={['a', 'b']} />);
+    expect(lines(out)).toContain(
+      '2 subscriptions use it as their dead-letter topic and can no longer move failed messages there:',
+    );
+  });
+});
+
 describe('DeleteSubscriptionBody', () => {
   test('warns about the app that consumes from it, and names the topic', () => {
     const out = renderToStaticMarkup(<DeleteSubscriptionBody topicId="orders" />);

@@ -36,8 +36,24 @@ export function deleteTarget(kind: DeleteTarget['kind'], id: string): DeleteTarg
   return { kind, id, opener: document.activeElement as HTMLElement | null };
 }
 
-/** `subscriptions` are the ones left without a topic. */
-export function DeleteTopicBody({ subscriptions }: { subscriptions: readonly string[] }) {
+function NameList({ names }: { names: readonly string[] }) {
+  return (
+    <ul className="max-h-40 overflow-y-auto rounded-md bg-muted p-2 font-mono text-xs text-foreground">
+      {names.map((name) => (
+        <li key={name}>{name}</li>
+      ))}
+    </ul>
+  );
+}
+
+/** `subscriptions` are the ones left without a topic, `deadLettering` the ones that lose it as dead-letter topic. */
+export function DeleteTopicBody({
+  subscriptions,
+  deadLettering = [],
+}: {
+  subscriptions: readonly string[];
+  deadLettering?: readonly string[];
+}) {
   const count = subscriptions.length;
   return (
     <div className={BODY}>
@@ -48,12 +64,16 @@ export function DeleteTopicBody({ subscriptions }: { subscriptions: readonly str
             ? '1 subscription will be left on a deleted topic and stops receiving messages:'
             : `${count} subscriptions will be left on a deleted topic and stop receiving messages:`}
       </p>
-      {count > 0 && (
-        <ul className="max-h-40 overflow-y-auto rounded-md bg-muted p-2 font-mono text-xs text-foreground">
-          {subscriptions.map((name) => (
-            <li key={name}>{name}</li>
-          ))}
-        </ul>
+      {count > 0 && <NameList names={subscriptions} />}
+      {deadLettering.length > 0 && (
+        <>
+          <p>
+            {deadLettering.length === 1
+              ? '1 subscription uses it as its dead-letter topic and can no longer move failed messages there:'
+              : `${deadLettering.length} subscriptions use it as their dead-letter topic and can no longer move failed messages there:`}
+          </p>
+          <NameList names={deadLettering} />
+        </>
       )}
       <p>Apps that publish to this topic will get errors. Its messages are removed from this UI.</p>
     </div>
@@ -76,7 +96,12 @@ export function DeleteSubscriptionBody({ topicId }: { topicId: string | null }) 
   );
 }
 
-type Shown = { target: DeleteTarget; subscriptions: string[]; topicId: string | null };
+type Shown = {
+  target: DeleteTarget;
+  subscriptions: string[];
+  deadLettering: string[];
+  topicId: string | null;
+};
 
 function describe(
   target: DeleteTarget,
@@ -84,13 +109,22 @@ function describe(
   before: Shown | null,
 ): Shown {
   if (target.kind === 'topic') {
-    const names = subscriptions.filter((s) => s.topicId === target.id).map((s) => s.id);
-    return { target, subscriptions: names.sort(), topicId: null };
+    const names = (uses: (s: SubscriptionDto) => boolean) =>
+      subscriptions
+        .filter(uses)
+        .map((s) => s.id)
+        .sort();
+    return {
+      target,
+      subscriptions: names((s) => s.topicId === target.id),
+      deadLettering: names((s) => s.deadLetterTopic === target.id),
+      topicId: null,
+    };
   }
   const found = subscriptions.find((s) => s.id === target.id);
   // One that someone else deleted keeps what was last known of it.
   if (!found && before?.target === target) return before;
-  return { target, subscriptions: [], topicId: found?.topicId ?? null };
+  return { target, subscriptions: [], deadLettering: [], topicId: found?.topicId ?? null };
 }
 
 /** Held by the page, so it stays when the row of the deleted item is gone. */
@@ -152,7 +186,7 @@ export function DeleteDialog({ target, onClose }: { target: DeleteTarget | null;
             {/* A div, not the default paragraph: the list of names is inside it. */}
             <AlertDialogDescription render={<div />} className="w-full min-w-0 text-left">
               {now.target.kind === 'topic' ? (
-                <DeleteTopicBody subscriptions={now.subscriptions} />
+                <DeleteTopicBody subscriptions={now.subscriptions} deadLettering={now.deadLettering} />
               ) : (
                 <DeleteSubscriptionBody topicId={now.topicId} />
               )}

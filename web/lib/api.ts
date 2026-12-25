@@ -22,10 +22,15 @@ export const UNREACHABLE =
 const UNANSWERED =
   'No answer from the UI server. The message may have been sent; check the feed before retrying.';
 
-/** What to show for a failure; `prefix` says what could not be done. */
+/** What the UI server answers when it cannot say whether a publish reached the emulator. */
+const UNCONFIRMED_STATUS = 504;
+
+/** What to show for a failure; `prefix` says what could not be done, when that is known. */
 export function failureText(failure: ApiFailure, prefix: string): string {
   if (failure.kind === 'rejected') return `${prefix} ${failure.message}`;
-  return failure.kind === 'unreachable' ? UNREACHABLE : UNANSWERED;
+  if (failure.kind === 'unreachable') return UNREACHABLE;
+  // With a status the UI server did answer, and its text says what is not known.
+  return failure.status === null ? UNANSWERED : failure.message;
 }
 
 /**
@@ -48,7 +53,8 @@ async function send<T>(method: 'POST' | 'DELETE', path: string, body?: unknown):
     if (!res.ok) {
       // The Vite proxy answers without a text while the API is down.
       const message = (await res.text()).trim() || `The UI server answered ${res.status}.`;
-      return { ok: false, failure: { kind: 'rejected', status: res.status, message } };
+      const kind = res.status === UNCONFIRMED_STATUS ? 'unanswered' : 'rejected';
+      return { ok: false, failure: { kind, status: res.status, message } };
     }
     return { ok: true, value: (res.status === 204 ? undefined : await res.json()) as T };
   } catch (e) {

@@ -209,6 +209,13 @@ describe('publishMessage failures', () => {
     );
   });
 
+  test('a 504 is unanswered, and shown in the server words without saying the publish failed', async () => {
+    const text = 'The emulator did not answer in time. The message may have been sent.';
+    const failure = await failureOf(async () => new Response(text, { status: 504 }));
+    expect(failure).toEqual({ kind: 'unanswered', status: 504, message: text });
+    if (failure) expect(failureText(failure, 'Could not publish to orders.')).toBe(text);
+  });
+
   test('a fetch that fails is unreachable only when the server is already known to be gone', async () => {
     const offline = async () => Promise.reject(new TypeError('Failed to fetch'));
     expect((await failureOf(offline))?.kind).toBe('unanswered');

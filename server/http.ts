@@ -14,6 +14,7 @@ import {
   refuseDuplicate,
   resourceId,
   toCommandError,
+  unconfirmedPublish,
   userSubscriptionId,
 } from './commands.ts';
 import type { Observer } from './observer.ts';
@@ -177,7 +178,7 @@ export function createHttpApp(observer: LiveSource, webRoot: string): Hono {
   app.post('/api/topics/:topicId/messages', (c) => {
     const topicId = c.req.param('topicId');
     return command(c, `${topicId} no longer exists on the emulator.`, async (body) =>
-      observer.publish(resourceId(topicId), parsePublish(body)),
+      unconfirmedPublish(observer.publish(resourceId(topicId), parsePublish(body))),
     );
   });
 
@@ -185,7 +186,7 @@ export function createHttpApp(observer: LiveSource, webRoot: string): Hono {
     const raw = c.req.param('seq');
     return command(c, 'The topic no longer exists on the emulator.', async (body) => {
       if (!SEQ_PATTERN.test(raw)) throw new CommandError(404, NOT_HELD);
-      const published = await observer.replay(Number(raw), parseReplay(body));
+      const published = await unconfirmedPublish(observer.replay(Number(raw), parseReplay(body)));
       if (!published) throw new CommandError(404, NOT_HELD);
       return published;
     });

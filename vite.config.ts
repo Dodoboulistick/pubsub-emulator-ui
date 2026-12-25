@@ -12,6 +12,8 @@ export default defineConfig({
   // on every `npm install` and `npm start`.
   build: { outDir: '../dist/web', emptyOutDir: true, chunkSizeWarningLimit: 1500 },
   server: {
-    proxy: { '/api': `http://127.0.0.1:${apiPort}` },
+    // Keep the browser's Host: the API refuses a write whose Origin does not match it, and the
+    // string form of a proxy entry would rewrite Host to the API's own address.
+    proxy: { '/api': { target: `http://127.0.0.1:${apiPort}`, changeOrigin: false } },
   },
 });

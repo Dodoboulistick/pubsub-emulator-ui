@@ -11,7 +11,7 @@ import {
 import type { CreateSubscriptionRequest } from '../shared/types.ts';
 import type { OutgoingMessage } from './gateway.ts';
 
-export type CommandStatus = 400 | 403 | 404 | 409 | 502 | 503;
+export type CommandStatus = 400 | 403 | 404 | 409 | 502 | 503 | 504;
 
 /** A failure with the HTTP status and the text to answer with. */
 export class CommandError extends Error {
@@ -169,6 +169,23 @@ export async function refuseDuplicate<T>(work: Promise<T>, text: string): Promis
     return await work;
   } catch (e) {
     if ((e as { code?: unknown } | null | undefined)?.code === 6) throw new CommandError(409, text);
+    throw e;
+  }
+}
+
+const UNCONFIRMED =
+  'The emulator did not answer in time. The message may have been sent; check the feed before retrying.';
+
+/**
+ * A publish that was cancelled or ran out of time may still have reached the emulator, so it is 504, which
+ * the page does not show as a refusal. A second try could deliver the message twice.
+ */
+export async function unconfirmedPublish<T>(work: Promise<T>): Promise<T> {
+  try {
+    return await work;
+  } catch (e) {
+    const code = (e as { code?: unknown } | null | undefined)?.code;
+    if (code === 1 || code === 4) throw new CommandError(504, UNCONFIRMED);
     throw e;
   }
 }

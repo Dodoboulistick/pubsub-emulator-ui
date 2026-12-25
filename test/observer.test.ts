@@ -357,6 +357,24 @@ describe('deleting a topic', () => {
     expect(running.snapshot().topics.map((t) => t.id)).toEqual(['orders']);
   });
 
+  test('a topic delete whose reply is lost still takes the history with it', async () => {
+    const { stub, store, running } = await watching();
+    const { deleteTopic } = stub.gateway;
+    stub.gateway.deleteTopic = async (id) => {
+      await deleteTopic(id);
+      throw new Error('deadline exceeded');
+    };
+    running.start();
+    const tap = await waitFor(() => stub.opened[0], 2000, 'the tap');
+    tap.onMessage(message('1'));
+
+    await expect(running.deleteTopic('orders')).rejects.toThrow('deadline exceeded');
+
+    expect(running.snapshot().topics).toEqual([]);
+    expect(store.tail('orders', 10)).toEqual([]);
+    expect(running.snapshot().stats.topics).toEqual([]);
+  });
+
   test('messages received just before the delete are not emitted after the topic is gone', async () => {
     const { stub, running } = await watching();
     const emitted: unknown[] = [];
