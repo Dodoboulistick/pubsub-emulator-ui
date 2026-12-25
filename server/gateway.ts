@@ -20,6 +20,9 @@ export type ReceivedMessage = {
 
 export type TapStream = { close(): Promise<void> };
 
+/** A message to publish. An empty ordering key means none. */
+export type OutgoingMessage = { data: Buffer; attributes: Record<string, string>; orderingKey: string };
+
 export interface Gateway {
   listTopicIds(): Promise<string[]>;
   /** Every subscription, the app's own taps included; tell them apart with isTap. */
@@ -27,6 +30,8 @@ export interface Gateway {
   createTap(topicId: string): Promise<void>;
   deleteTap(tapId: string): Promise<void>;
   openTap(tapId: string, onMessage: (m: ReceivedMessage) => void, onError: (e: Error) => void): TapStream;
+  /** Publishes one message and returns its ID. */
+  publish(topicId: string, message: OutgoingMessage): Promise<string>;
   close(): Promise<void>;
 }
 
@@ -181,6 +186,21 @@ export function createGateway(opts: { projectId: string; emulatorHost: string })
           await sub.close();
         },
       };
+    },
+
+    async publish(topicId, message) {
+      // A new Topic, so a new publisher, for every call: one that failed an ordered publish refuses that
+      // ordering key from then on. And no retry, because a retry could deliver the message twice.
+      const topic = pubsub.topic(topicId, {
+        messageOrdering: true,
+        batching: { maxMessages: 1 },
+        gaxOpts: { timeout: 5000, maxRetries: 0 },
+      });
+      return topic.publishMessage({
+        data: message.data,
+        attributes: message.attributes,
+        ...(message.orderingKey === '' ? {} : { orderingKey: message.orderingKey }),
+      });
     },
 
     async close() {

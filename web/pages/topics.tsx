@@ -1,11 +1,16 @@
 import { Link } from '@tanstack/react-router';
+import { SendIcon } from 'lucide-react';
+import type { ReactNode } from 'react';
 import { NoTopics } from '@/components/states';
 import { TruncatedAs } from '@/components/truncated';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Card, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { formatCompact, formatRate, formatTime } from '@/lib/format';
+import { openPublish } from '@/lib/ui-store';
 import type { StatsDto, SubscriptionDto, TopicDto } from '../../shared/types.ts';
 import { useLive } from '../live.ts';
 
@@ -48,16 +53,55 @@ function SubscriptionBadges({ subscriptions }: { subscriptions: SubscriptionDto[
   );
 }
 
+/** One icon button of a row. */
+function RowAction({
+  label,
+  onClick,
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={label}
+            className="text-muted-foreground"
+            onClick={onClick}
+          />
+        }
+      >
+        {children}
+      </TooltipTrigger>
+      <TooltipContent className="max-w-sm break-all">{label}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 export type TopicsTableProps = {
   topics: TopicDto[];
   subscriptions: SubscriptionDto[];
   stats: StatsDto | null;
   emulatorHost: string;
   projectId: string;
+  /** The publish action of a row. */
+  onPublish: (topicId: string) => void;
 };
 
-/** Which subscriptions receive from which topic, with what has been observed on it. Read-only. */
-export function TopicsTable({ topics, subscriptions, stats, emulatorHost, projectId }: TopicsTableProps) {
+/** Which subscriptions receive from which topic, what has been observed on it, and the actions on it. */
+export function TopicsTable({
+  topics,
+  subscriptions,
+  stats,
+  emulatorHost,
+  projectId,
+  onPublish,
+}: TopicsTableProps) {
   const subsByTopic = groupByTopic(subscriptions);
   const statsById = new Map((stats?.topics ?? []).map((t) => [t.id, t]));
   const sorted = [...topics].sort(byId);
@@ -79,6 +123,9 @@ export function TopicsTable({ topics, subscriptions, stats, emulatorHost, projec
               <TableHead className={HEAD}>Observing since</TableHead>
               <TableHead className={`${HEAD} text-right`}>Observed</TableHead>
               <TableHead className={`${HEAD} text-right`}>Rate</TableHead>
+              <TableHead>
+                <span className="sr-only">Actions</span>
+              </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -115,6 +162,14 @@ export function TopicsTable({ topics, subscriptions, stats, emulatorHost, projec
                   </TableCell>
                   <TableCell className="text-right font-mono text-xs tabular-nums">
                     {formatRate(s?.rate ?? 0)}
+                  </TableCell>
+                  <TableCell>
+                    {/* Above the stretched row link, so an action never follows it. */}
+                    <div className="relative z-10 ml-auto flex w-fit gap-1">
+                      <RowAction label={`Publish to ${t.id}`} onClick={() => onPublish(t.id)}>
+                        <SendIcon aria-hidden="true" />
+                      </RowAction>
+                    </div>
                   </TableCell>
                 </TableRow>
               );
@@ -158,6 +213,7 @@ export function TopicsPage() {
           stats={stats}
           emulatorHost={status.emulatorHost}
           projectId={status.projectId}
+          onPublish={openPublish}
         />
       )}
     </div>

@@ -4,15 +4,35 @@ export { PREVIEW_BYTES };
 
 const encoder = new TextEncoder();
 
-/** Bytes of a base64 string. Never throws: text that is not base64 gives an empty array. */
-export function fromBase64(text: string): Uint8Array {
+/** Bytes of a base64 string, or null when it is not base64. Line breaks and missing padding are fine. */
+export function parseBase64(text: string): Uint8Array | null {
   try {
     const binary = atob(text);
     const out = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
     return out;
   } catch {
-    return new Uint8Array(0);
+    return null;
+  }
+}
+
+/** Bytes of a base64 string. Never throws: text that is not base64 gives an empty array. */
+export function fromBase64(text: string): Uint8Array {
+  return parseBase64(text) ?? new Uint8Array(0);
+}
+
+/** A control character other than tab and newline. */
+const UNSAFE_CONTROL = /[^\P{Cc}\t\n]/u;
+
+/**
+ * True when the bytes can be edited as text and come back the same: valid UTF-8 with no control character
+ * but tab and newline. A textarea rewrites `\r\n`, so a carriage return is not safe either.
+ */
+export function isSafeText(bytes: Uint8Array): boolean {
+  try {
+    return !UNSAFE_CONTROL.test(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes));
+  } catch {
+    return false;
   }
 }
 

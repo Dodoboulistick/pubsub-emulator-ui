@@ -1,8 +1,17 @@
 import { Link, Outlet, useRouterState } from '@tanstack/react-router';
-import { ActivityIcon, HashIcon, InboxIcon, LayoutDashboardIcon, RadioTowerIcon } from 'lucide-react';
+import {
+  ActivityIcon,
+  HashIcon,
+  InboxIcon,
+  LayoutDashboardIcon,
+  RadioTowerIcon,
+  SendIcon,
+} from 'lucide-react';
 import { ConnectionBanner, StatusPill } from '@/components/connection';
+import { PublishPanel } from '@/components/publish-panel';
 import { NoTopics, TopicListSkeleton } from '@/components/states';
 import { ThemeToggle } from '@/components/theme-toggle';
+import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Separator } from '@/components/ui/separator';
 import {
@@ -21,6 +30,7 @@ import {
 } from '@/components/ui/sidebar';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { formatCompact } from '@/lib/format';
+import { openPublish } from '@/lib/ui-store';
 import { useLive } from '../live.ts';
 
 /**
@@ -143,26 +153,30 @@ function AppSidebar() {
   );
 }
 
+/** The topic of a `/topics/$topicId` path, decoded, or undefined on every other page. */
+function topicOfPath(pathname: string): string | undefined {
+  if (!pathname.startsWith('/topics/')) return undefined;
+  const raw = pathname.slice('/topics/'.length);
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 function pageTitle(pathname: string): string {
   if (pathname === '/') return 'Dashboard';
   if (pathname === '/feed') return 'All topics';
   if (pathname === '/topics') return 'Topics';
   if (pathname === '/subscriptions') return 'Subscriptions';
-  if (pathname.startsWith('/topics/')) {
-    const raw = pathname.slice('/topics/'.length);
-    try {
-      return decodeURIComponent(raw);
-    } catch {
-      return raw;
-    }
-  }
-  return 'Pub/Sub Emulator UI';
+  return topicOfPath(pathname) ?? 'Pub/Sub Emulator UI';
 }
 
 export function AppShell() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const reachable = useLive((s) => s.reachable);
   const status = useLive((s) => s.status);
+  const loaded = useLive((s) => s.startedAt !== null);
   return (
     <SidebarProvider className="h-svh">
       <AppSidebar />
@@ -173,6 +187,10 @@ export function AppShell() {
             <TooltipContent>Open navigation</TooltipContent>
           </Tooltip>
           <h1 className="min-w-0 flex-1 truncate text-lg font-semibold">{pageTitle(pathname)}</h1>
+          <Button variant="outline" disabled={!loaded} onClick={() => openPublish(topicOfPath(pathname))}>
+            <SendIcon aria-hidden="true" />
+            Publish message
+          </Button>
           <StatusPill reachable={reachable} status={status} />
           <ThemeToggle />
         </header>
@@ -180,6 +198,7 @@ export function AppShell() {
         <div className="min-h-0 flex-1 overflow-auto">
           <Outlet />
         </div>
+        <PublishPanel />
       </SidebarInset>
     </SidebarProvider>
   );

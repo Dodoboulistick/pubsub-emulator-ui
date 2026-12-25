@@ -41,6 +41,9 @@ function stubGateway(topicIds: string[]) {
       opened.push({ tapId, onMessage, onError });
       return { close: async () => {} };
     },
+    async publish() {
+      return '1';
+    },
     async close() {},
   };
   return { gateway, taps, opened, created, users, control };

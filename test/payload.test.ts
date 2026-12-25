@@ -6,6 +6,8 @@ import {
   formatJson,
   fromBase64,
   hexDump,
+  isSafeText,
+  parseBase64,
   previewAsBytes,
   previewBytes,
   sliceHex,
@@ -201,5 +203,35 @@ describe('base64 and text views', () => {
     expect(first.text.length).toBe(256 * 1024);
     expect(first.more).toBe(true);
     expect(viewText(d, 'base64').length).toBeGreaterThan(13_000_000);
+  });
+});
+
+describe('parseBase64', () => {
+  test('gives the bytes, also with line breaks inside, and no bytes for no text', () => {
+    expect(Array.from(parseBase64('AAH/') ?? [])).toEqual([0, 1, 255]);
+    expect(Array.from(parseBase64('AA\nH/\r\n') ?? [])).toEqual([0, 1, 255]);
+    expect(parseBase64('')).toEqual(new Uint8Array(0));
+  });
+
+  test('is null for what is not base64, where fromBase64 stays empty', () => {
+    for (const bad of ['%%%', 'A']) {
+      expect(parseBase64(bad)).toBeNull();
+      expect(fromBase64(bad)).toEqual(new Uint8Array(0));
+    }
+  });
+});
+
+describe('isSafeText', () => {
+  test('is true for text a textarea keeps as it is', () => {
+    for (const text of ['plain', '', 'tab\there', 'two\nlines', 'rocket \u{1f680}', '\ufeffmarked']) {
+      expect(isSafeText(bytes(text)), JSON.stringify(text)).toBe(true);
+    }
+  });
+
+  test('is false for control characters and for bytes that are not UTF-8', () => {
+    for (const text of ['a\r\nb', 'nul\u0000', 'esc\u001b[0m', 'del\u007f']) {
+      expect(isSafeText(bytes(text)), JSON.stringify(text)).toBe(false);
+    }
+    expect(isSafeText(new Uint8Array([0xff, 0xfe]))).toBe(false);
   });
 });

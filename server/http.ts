@@ -1,13 +1,15 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { serveStatic } from '@hono/node-server/serve-static';
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { streamSSE } from 'hono/streaming';
 import type { LiveEvents } from '../shared/types.ts';
+import { parsePublish, resourceId, toCommandError } from './commands.ts';
 import type { Observer } from './observer.ts';
 
-/** What the HTTP layer needs from the observer: a snapshot, one message by seq, and the events. */
-export type LiveSource = Pick<Observer, 'snapshot' | 'message' | 'on' | 'off'>;
+/** What the HTTP layer needs from the observer: a snapshot, one message by seq, publish, and the events. */
+export type LiveSource = Pick<Observer, 'snapshot' | 'message' | 'publish' | 'on' | 'off'>;
 
 const ALLOWED_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -16,6 +18,27 @@ const HEARTBEAT_MS = 15_000;
 const MAX_QUEUED_EVENTS = 200;
 /** A seq is a positive integer; 15 digits stay exact in JSON and far exceed any real count. */
 const SEQ_PATTERN = /^[1-9]\d{0,14}$/;
+/** 10 MB is the largest Pub/Sub message, and base64 makes it a third longer. */
+const MAX_BODY = 16 * 1024 * 1024;
+
+/**
+ * Runs one command on the JSON body of a request. A failure is answered with its status and one line of
+ * plain text. Nothing about the body is ever logged.
+ */
+async function command(c: Context, notFound: string, run: (body: unknown) => Promise<object>) {
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.text('The request body is not valid JSON.', 400);
+  }
+  try {
+    return c.json(await run(body));
+  } catch (e) {
+    const failure = toCommandError(e, notFound);
+    return c.text(failure.message, failure.status);
+  }
+}
 
 function parseHost(host: string | undefined): URL | undefined {
   if (!host) return undefined;
@@ -59,6 +82,21 @@ export function createHttpApp(observer: LiveSource, webRoot: string): Hono {
       }
     }
     await next();
+  });
+
+  app.use(
+    '/api/*',
+    bodyLimit({
+      maxSize: MAX_BODY,
+      onError: (c) => c.text('The message is too large. Pub/Sub accepts at most 10 MB.', 413),
+    }),
+  );
+
+  app.post('/api/topics/:topicId/messages', (c) => {
+    const topicId = c.req.param('topicId');
+    return command(c, `${topicId} no longer exists on the emulator.`, async (body) =>
+      observer.publish(resourceId(topicId), parsePublish(body)),
+    );
   });
 
   app.get('/api/topics', (c) => {

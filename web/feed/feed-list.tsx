@@ -293,6 +293,8 @@ export function FeedList({
       aria-label={label}
       aria-rowcount={count + 1}
       tabIndex={renderedFocus ? -1 : 0}
+      // Where focus goes when a panel closes and the control that opened it is gone.
+      data-focus-fallback=""
       onScroll={onScroll}
       className="@container relative block min-h-0 flex-1 overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
     >

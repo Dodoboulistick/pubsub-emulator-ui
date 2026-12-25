@@ -65,6 +65,9 @@ const PAIRS: [string, string][] = [
   ['destructive', 'background'],
   ['sidebar-accent-foreground', 'sidebar-accent'],
   ['popover-foreground', 'popover'],
+  // Phase 3: the solid delete button, and muted text in panels and dialogs.
+  ['background', 'destructive'],
+  ['muted-foreground', 'popover'],
 ];
 
 describe.each([

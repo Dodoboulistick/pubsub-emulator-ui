@@ -120,7 +120,7 @@ describe('TopicsTable', () => {
     { id: 'audit', observingSince: new Date(2026, 11, 22, 9, 0, 5).toISOString() },
     { id: 'quiet', observingSince: null },
   ];
-  const props = { emulatorHost: 'localhost:8085', projectId: 'demo' };
+  const props = { emulatorHost: 'localhost:8085', projectId: 'demo', onPublish: () => {} };
 
   test('lists topics alphabetically with the count of their subscriptions and a link to each feed', async () => {
     const subs = [sub('w1', 'orders'), sub('w2', 'orders'), sub('a1', 'audit')];
@@ -179,6 +179,14 @@ describe('TopicsTable', () => {
     );
     expect(out).toContain('12.4K');
     expect(out).toContain('4.2');
+  });
+
+  test('every row has a publish button, under a header only screen readers see', async () => {
+    const out = await inRouter(
+      <TopicsTable topics={topics} subscriptions={[]} stats={stats([])} {...props} />,
+    );
+    for (const id of ['audit', 'orders', 'quiet']) expect(out).toContain(`aria-label="Publish to ${id}"`);
+    expect(out).toMatch(/<th[^>]*><span class="sr-only">Actions<\/span><\/th>/);
   });
 
   test('renders No topics yet with zero topics', async () => {

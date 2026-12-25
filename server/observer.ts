@@ -4,12 +4,20 @@ import type {
   LiveEvents,
   MessageDetailDto,
   MessageDto,
+  PublishedDto,
   Snapshot,
   SubscriptionDto,
   TopicDto,
 } from '../shared/types.ts';
 import type { Config } from './config.ts';
-import { type Gateway, isTap, type ReceivedMessage, type TapStream, tapName } from './gateway.ts';
+import {
+  type Gateway,
+  isTap,
+  type OutgoingMessage,
+  type ReceivedMessage,
+  type TapStream,
+  tapName,
+} from './gateway.ts';
 import { StatsAggregator } from './stats.ts';
 import { type MessageStore, toDto } from './store.ts';
 
@@ -115,6 +123,11 @@ export class Observer extends EventEmitter {
   message(seq: number): MessageDetailDto | undefined {
     const stored = this.#store.get(seq);
     return stored ? { ...toDto(stored), data: stored.data.toString('base64') } : undefined;
+  }
+
+  /** Publishes one message. It arrives in the feed like any other, through the topic's tap. */
+  async publish(topicId: string, message: OutgoingMessage): Promise<PublishedDto> {
+    return { topicId, messageId: await this.#gateway.publish(topicId, message) };
   }
 
   /** Ends the loop, waits for a running reconcile, closes the streams, then deletes every tap. */

@@ -50,6 +50,12 @@ export type SubscriptionDto = {
   expirationSeconds: number | null;
 };
 
+/** Body of POST /api/topics/:topicId/messages. `data` is the payload in base64, whatever was typed. */
+export type PublishRequest = { data: string; attributes: Record<string, string>; orderingKey: string };
+
+/** Reply of publish and replay. */
+export type PublishedDto = { topicId: string; messageId: string };
+
 export type TopicStatsDto = { id: string; total: number; rate: number; buckets: number[] };
 
 export type StatsDto = {
