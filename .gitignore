@@ -1,2 +1,6 @@
 node_modules
 dist
+
+# local planning and assistant files
+.planning/
+.claude/
