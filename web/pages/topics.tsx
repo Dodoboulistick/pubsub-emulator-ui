@@ -1,16 +1,17 @@
 import { Link } from '@tanstack/react-router';
-import { SendIcon } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { ListPlusIcon, SendIcon, Trash2Icon } from 'lucide-react';
+import { useState } from 'react';
+import { CreateButton } from '@/components/create-button';
+import { DeleteDialog, type DeleteTarget, deleteTarget } from '@/components/delete-dialog';
+import { DELETE_ICON, RowAction } from '@/components/row-action';
 import { NoTopics } from '@/components/states';
 import { TruncatedAs } from '@/components/truncated';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import { Card, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { formatCompact, formatRate, formatTime } from '@/lib/format';
-import { openPublish } from '@/lib/ui-store';
+import { openCreateSubscription, openCreateTopic, openPublish } from '@/lib/ui-store';
 import type { StatsDto, SubscriptionDto, TopicDto } from '../../shared/types.ts';
 import { useLive } from '../live.ts';
 
@@ -53,44 +54,17 @@ function SubscriptionBadges({ subscriptions }: { subscriptions: SubscriptionDto[
   );
 }
 
-/** One icon button of a row. */
-function RowAction({
-  label,
-  onClick,
-  children,
-}: {
-  label: string;
-  onClick: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={label}
-            className="text-muted-foreground"
-            onClick={onClick}
-          />
-        }
-      >
-        {children}
-      </TooltipTrigger>
-      <TooltipContent className="max-w-sm break-all">{label}</TooltipContent>
-    </Tooltip>
-  );
-}
-
 export type TopicsTableProps = {
   topics: TopicDto[];
   subscriptions: SubscriptionDto[];
   stats: StatsDto | null;
   emulatorHost: string;
   projectId: string;
-  /** The publish action of a row. */
+  onCreate: () => void;
+  /** The actions of a row. */
   onPublish: (topicId: string) => void;
+  onAddSubscription: (topicId: string) => void;
+  onDelete: (topicId: string) => void;
 };
 
 /** Which subscriptions receive from which topic, what has been observed on it, and the actions on it. */
@@ -100,15 +74,19 @@ export function TopicsTable({
   stats,
   emulatorHost,
   projectId,
+  onCreate,
   onPublish,
+  onAddSubscription,
+  onDelete,
 }: TopicsTableProps) {
   const subsByTopic = groupByTopic(subscriptions);
   const statsById = new Map((stats?.topics ?? []).map((t) => [t.id, t]));
   const sorted = [...topics].sort(byId);
   return (
     <Card className="gap-0 bg-background py-0">
-      <CardHeader className="border-b bg-card py-4">
+      <CardHeader className="items-center border-b bg-card py-4">
         <CardTitle className="text-sm font-semibold">Topics</CardTitle>
+        <CreateButton label="Create topic" onClick={onCreate} />
       </CardHeader>
       {sorted.length === 0 ? (
         <div className="p-4">
@@ -169,6 +147,19 @@ export function TopicsTable({
                       <RowAction label={`Publish to ${t.id}`} onClick={() => onPublish(t.id)}>
                         <SendIcon aria-hidden="true" />
                       </RowAction>
+                      <RowAction
+                        label={`Add subscription to ${t.id}`}
+                        onClick={() => onAddSubscription(t.id)}
+                      >
+                        <ListPlusIcon aria-hidden="true" />
+                      </RowAction>
+                      <RowAction
+                        label={`Delete topic ${t.id}`}
+                        className={DELETE_ICON}
+                        onClick={() => onDelete(t.id)}
+                      >
+                        <Trash2Icon aria-hidden="true" />
+                      </RowAction>
                     </div>
                   </TableCell>
                 </TableRow>
@@ -184,11 +175,12 @@ export function TopicsTable({
 /** Rows of the final height before the first snapshot. */
 export function TopicsSkeleton() {
   return (
-    <Card className="gap-0 py-0" aria-hidden="true" data-testid="topics-skeleton">
-      <CardHeader className="border-b py-4">
-        <Skeleton className="h-5 w-16" />
+    <Card className="gap-0 py-0" data-testid="topics-skeleton">
+      <CardHeader className="items-center border-b py-4">
+        <Skeleton className="h-5 w-16" aria-hidden="true" />
+        <CreateButton label="Create topic" />
       </CardHeader>
-      <div className="flex flex-col gap-2 p-4">
+      <div className="flex flex-col gap-2 p-4" aria-hidden="true">
         {[0, 1, 2, 3].map((i) => (
           <Skeleton key={i} className="h-8 w-full" />
         ))}
@@ -202,6 +194,8 @@ export function TopicsPage() {
   const stats = useLive((s) => s.stats);
   const topics = useLive((s) => s.topics);
   const subscriptions = useLive((s) => s.subscriptions);
+  // Held by the page, not the row: the row is gone before the reply to the delete arrives.
+  const [deleting, setDeleting] = useState<DeleteTarget | null>(null);
   return (
     <div className="flex flex-col gap-6 p-6">
       {!status || !stats ? (
@@ -213,9 +207,13 @@ export function TopicsPage() {
           stats={stats}
           emulatorHost={status.emulatorHost}
           projectId={status.projectId}
+          onCreate={openCreateTopic}
           onPublish={openPublish}
+          onAddSubscription={openCreateSubscription}
+          onDelete={(topicId) => setDeleting(deleteTarget('topic', topicId))}
         />
       )}
+      <DeleteDialog target={deleting} onClose={() => setDeleting(null)} />
     </div>
   );
 }

@@ -5,11 +5,33 @@ import { type Context, Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { streamSSE } from 'hono/streaming';
 import type { LiveEvents } from '../shared/types.ts';
-import { CommandError, parsePublish, parseReplay, resourceId, toCommandError } from './commands.ts';
+import {
+  CommandError,
+  parseCreateSubscription,
+  parseCreateTopic,
+  parsePublish,
+  parseReplay,
+  refuseDuplicate,
+  resourceId,
+  toCommandError,
+  userSubscriptionId,
+} from './commands.ts';
 import type { Observer } from './observer.ts';
 
-/** What the HTTP layer needs from the observer: a snapshot, one message, publish, replay and the events. */
-export type LiveSource = Pick<Observer, 'snapshot' | 'message' | 'publish' | 'replay' | 'on' | 'off'>;
+/** What the HTTP layer needs from the observer: a snapshot, one message, the commands and the events. */
+export type LiveSource = Pick<
+  Observer,
+  | 'snapshot'
+  | 'message'
+  | 'publish'
+  | 'replay'
+  | 'createTopic'
+  | 'deleteTopic'
+  | 'createSubscription'
+  | 'deleteSubscription'
+  | 'on'
+  | 'off'
+>;
 
 const ALLOWED_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -26,7 +48,12 @@ const NOT_HELD = 'This message is no longer in memory, so its original bytes can
  * Runs one command on the JSON body of a request. A failure is answered with its status and one line of
  * plain text. Nothing about the body is ever logged.
  */
-async function command(c: Context, notFound: string, run: (body: unknown) => Promise<object>) {
+async function command(
+  c: Context,
+  notFound: string,
+  run: (body: unknown) => Promise<object>,
+  status: 200 | 201 = 200,
+) {
   let body: unknown;
   try {
     body = await c.req.json();
@@ -34,10 +61,24 @@ async function command(c: Context, notFound: string, run: (body: unknown) => Pro
     return c.text('The request body is not valid JSON.', 400);
   }
   try {
-    return c.json(await run(body));
+    return c.json(await run(body), status);
   } catch (e) {
-    const failure = toCommandError(e, notFound);
-    return c.text(failure.message, failure.status);
+    return refuse(c, e, notFound);
+  }
+}
+
+function refuse(c: Context, e: unknown, notFound: string) {
+  const failure = toCommandError(e, notFound);
+  return c.text(failure.message, failure.status);
+}
+
+/** Runs a command that has no body to read and nothing to answer: 204, or the same error as `command`. */
+async function removal(c: Context, notFound: string, run: () => Promise<void>) {
+  try {
+    await run();
+    return c.body(null, 204);
+  } catch (e) {
+    return refuse(c, e, notFound);
   }
 }
 
@@ -92,6 +133,46 @@ export function createHttpApp(observer: LiveSource, webRoot: string): Hono {
       onError: (c) => c.text('The message is too large. Pub/Sub accepts at most 10 MB.', 413),
     }),
   );
+
+  app.post('/api/topics', (c) =>
+    command(
+      c,
+      'The emulator does not know this project.',
+      async (body) => {
+        const name = parseCreateTopic(body);
+        return refuseDuplicate(observer.createTopic(name), `A topic named ${name} already exists.`);
+      },
+      201,
+    ),
+  );
+
+  // The body can hold a push endpoint, and such a URL can carry a token: nothing of it is logged.
+  app.post('/api/subscriptions', (c) =>
+    command(
+      c,
+      'The topic or the dead-letter topic no longer exists on the emulator.',
+      async (body) => {
+        const request = parseCreateSubscription(body);
+        const text = `A subscription named ${request.name} already exists.`;
+        return refuseDuplicate(observer.createSubscription(request), text);
+      },
+      201,
+    ),
+  );
+
+  app.delete('/api/topics/:topicId', (c) => {
+    const topicId = c.req.param('topicId');
+    return removal(c, `${topicId} no longer exists on the emulator.`, async () =>
+      observer.deleteTopic(resourceId(topicId)),
+    );
+  });
+
+  app.delete('/api/subscriptions/:id', (c) => {
+    const id = c.req.param('id');
+    return removal(c, `${id} no longer exists on the emulator.`, async () =>
+      observer.deleteSubscription(userSubscriptionId(id)),
+    );
+  });
 
   app.post('/api/topics/:topicId/messages', (c) => {
     const topicId = c.req.param('topicId');

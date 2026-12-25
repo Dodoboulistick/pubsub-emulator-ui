@@ -44,6 +44,21 @@ function stubGateway(topicIds: string[]) {
     async publish() {
       return '1';
     },
+    async createTopic(topicId) {
+      topicIds.push(topicId);
+    },
+    async deleteTopic(topicId) {
+      const at = topicIds.indexOf(topicId);
+      if (at >= 0) topicIds.splice(at, 1);
+      // Like the emulator: its subscriptions stay, on a deleted topic.
+      for (const [id, on] of taps) if (on === topicId) taps.set(id, null);
+    },
+    async createSubscription(request) {
+      users.set(request.name, sub(request.name, request.topicId));
+    },
+    async deleteSubscription(id) {
+      users.delete(id);
+    },
     async close() {},
   };
   return { gateway, taps, opened, created, users, control };
@@ -215,5 +230,145 @@ describe('subscriptions event', () => {
     await waitFor(() => observer?.snapshot().status.state === 'connected', 2000, 'the emulator back');
     await settle();
     expect(events).toHaveLength(1);
+  });
+});
+
+test('commands and the poll loop never run gateway calls at the same time, and stop waits', async () => {
+  const stub = stubGateway(['orders']);
+  let busy = 0;
+  let most = 0;
+  /** Takes 50 ms and counts how many of the slow calls overlap. */
+  const slow = async <T>(work: () => Promise<T>) => {
+    busy += 1;
+    most = Math.max(most, busy);
+    await new Promise((r) => setTimeout(r, 50));
+    busy -= 1;
+    return work();
+  };
+  const list = stub.gateway.listTopicIds;
+  stub.gateway.listTopicIds = () => slow(list);
+  const create = stub.gateway.createTopic;
+  const asked: string[] = [];
+  stub.gateway.createTopic = (id) => {
+    asked.push(id);
+    return slow(() => create(id));
+  };
+
+  const store = new MessageStore({ maxMessages: 100, maxBytes: 1_000_000 });
+  const running = new Observer(stub.gateway, store, config, { pollMs: 5 });
+  running.start();
+  await waitFor(() => stub.opened.length === 1, 2000, 'the first tap');
+
+  const first = running.createTopic('one');
+  let secondDone = false;
+  const second = running.createTopic('two').then((reply) => {
+    secondDone = true;
+    return reply;
+  });
+  await expect(first).resolves.toEqual({ id: 'one' });
+  // The tap is there when the reply goes out.
+  expect(stub.created).toContain('one');
+
+  await waitFor(() => asked.includes('two'), 2000, 'the second command to start');
+  await running.stop();
+
+  expect(secondDone).toBe(true);
+  await expect(second).resolves.toEqual({ id: 'two' });
+  expect(most).toBe(1);
+  expect(stub.taps.size).toBe(0);
+  await expect(running.createTopic('three')).rejects.toMatchObject({
+    status: 503,
+    message: 'The UI server is stopping.',
+  });
+});
+
+describe('deleting a topic', () => {
+  async function watching(pollMs = 15) {
+    const stub = stubGateway(['orders']);
+    const calls: string[] = [];
+    const { createTap, deleteTap, deleteTopic } = stub.gateway;
+    stub.gateway.createTap = (id) => {
+      calls.push(`createTap ${id}`);
+      return createTap(id);
+    };
+    stub.gateway.deleteTap = (id) => {
+      calls.push(`deleteTap ${id}`);
+      return deleteTap(id);
+    };
+    stub.gateway.deleteTopic = (id) => {
+      calls.push(`deleteTopic ${id}`);
+      return deleteTopic(id);
+    };
+    const store = new MessageStore({ maxMessages: 100, maxBytes: 1_000_000 });
+    const running = new Observer(stub.gateway, store, config, { pollMs });
+    observer = running;
+    return { stub, store, calls, running };
+  }
+  const settle = () => new Promise((r) => setTimeout(r, 120));
+
+  test('the tap goes before the topic, and the topic leaves the lists with its history', async () => {
+    const { stub, store, calls, running } = await watching();
+    running.start();
+    const tap = await waitFor(() => stub.opened[0], 2000, 'the tap');
+    tap.onMessage(message('1'));
+
+    await running.deleteTopic('orders');
+
+    expect(calls.slice(-2)).toEqual([`deleteTap ${tapName('orders')}`, 'deleteTopic orders']);
+    expect(running.snapshot().topics).toEqual([]);
+    expect(store.tail('orders', 10)).toEqual([]);
+    expect(running.snapshot().stats.topics).toEqual([]);
+  });
+
+  test('a delete during a listing that has the topic leaves no tap and none is made again', async () => {
+    const { stub, calls, running } = await watching(5);
+    const list = stub.gateway.listTopicIds;
+    let listing = 0;
+    // The answer is taken when the call starts and arrives 50 ms later.
+    stub.gateway.listTopicIds = async () => {
+      listing += 1;
+      const ids = await list();
+      await new Promise((r) => setTimeout(r, 50));
+      return ids;
+    };
+    running.start();
+    await waitFor(() => listing === 1, 2000, 'a listing in flight');
+
+    await running.deleteTopic('orders');
+    await settle();
+
+    expect(stub.taps.has(tapName('orders'))).toBe(false);
+    const after = calls.slice(calls.indexOf('deleteTopic orders') + 1);
+    expect(after.filter((c) => c.startsWith('createTap'))).toEqual([]);
+  });
+
+  test('a topic delete that fails ends with a tap again', async () => {
+    const { stub, running } = await watching();
+    stub.gateway.deleteTopic = async () => {
+      throw new Error('refused');
+    };
+    running.start();
+    await waitFor(() => stub.opened.length === 1, 2000, 'the tap');
+
+    await expect(running.deleteTopic('orders')).rejects.toThrow('refused');
+
+    expect(stub.taps.get(tapName('orders'))).toBe('orders');
+    expect(stub.opened).toHaveLength(2);
+    expect(running.snapshot().topics.map((t) => t.id)).toEqual(['orders']);
+  });
+
+  test('messages received just before the delete are not emitted after the topic is gone', async () => {
+    const { stub, running } = await watching();
+    const emitted: unknown[] = [];
+    running.on('messages', (batch) => emitted.push(...(batch as unknown[])));
+    running.start();
+    const tap = await waitFor(() => stub.opened[0], 2000, 'the tap');
+
+    tap.onMessage(message('1'));
+    await running.deleteTopic('orders');
+    await settle();
+
+    expect(emitted).toEqual([]);
+    expect(running.snapshot().messages).toEqual([]);
   });
 });

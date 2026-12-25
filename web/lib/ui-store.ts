@@ -8,6 +8,9 @@ import { draftFromMessage, emptyDraft, type PublishDraft } from './publish-draft
 /** One panel at a time. */
 export type Panel =
   | { kind: 'publish' }
+  | { kind: 'create-topic' }
+  /** `topicId` is the topic it was opened for, or null. */
+  | { kind: 'create-subscription'; topicId: string | null }
   | {
       kind: 'republish';
       /** The message the form was filled from. The same object for as long as this panel is open. */
@@ -70,6 +73,17 @@ export function openRepublish(
       startedInBase64: draft.mode === 'base64',
     },
   });
+}
+
+/** A new object each time, so a form can tell one opening from the next. */
+export function openCreateTopic(): void {
+  rememberOpener();
+  useUi.setState({ panel: { kind: 'create-topic' } });
+}
+
+export function openCreateSubscription(topicId: string | null = null): void {
+  rememberOpener();
+  useUi.setState({ panel: { kind: 'create-subscription', topicId } });
 }
 
 export function closePanel(): void {

@@ -1,6 +1,8 @@
 import { EventEmitter } from 'node:events';
 import type {
   ConnectionStatus,
+  CreatedDto,
+  CreateSubscriptionRequest,
   LiveEvents,
   MessageDetailDto,
   MessageDto,
@@ -9,6 +11,7 @@ import type {
   SubscriptionDto,
   TopicDto,
 } from '../shared/types.ts';
+import { CommandError } from './commands.ts';
 import type { Config } from './config.ts';
 import {
   type Gateway,
@@ -78,7 +81,8 @@ export class Observer extends EventEmitter {
   #pending: MessageDto[] = [];
   #flushTimer: NodeJS.Timeout | undefined;
   #pollTimer: NodeJS.Timeout | undefined;
-  #running: Promise<void> | undefined;
+  /** The end of the queue of everything that changes the emulator or the taps; see #exclusive. */
+  #chain: Promise<unknown> = Promise.resolve();
   #stopped = false;
   #pollMs: number;
   #outageLogged = false;
@@ -141,12 +145,48 @@ export class Observer extends EventEmitter {
     return this.publish(topicId, { data, attributes, orderingKey });
   }
 
-  /** Ends the loop, waits for a running reconcile, closes the streams, then deletes every tap. */
+  /** Creates a topic. It is observed by the time this resolves. */
+  createTopic(topicId: string): Promise<CreatedDto> {
+    return this.#command(async () => {
+      await this.#gateway.createTopic(topicId);
+      return { id: topicId };
+    });
+  }
+
+  /**
+   * Deletes a topic, its tap first. Its subscriptions are the user's and stay. If the topic cannot be
+   * deleted, the reconcile that follows creates the tap again.
+   */
+  deleteTopic(topicId: string): Promise<void> {
+    return this.#command(async () => {
+      const handle = this.#handles.get(topicId);
+      this.#handles.delete(topicId);
+      if (handle) await closeStream(handle);
+      await this.#gateway.deleteTap(tapName(topicId));
+      await this.#gateway.deleteTopic(topicId);
+      this.#forget(topicId);
+    });
+  }
+
+  createSubscription(request: CreateSubscriptionRequest): Promise<CreatedDto> {
+    return this.#command(async () => {
+      await this.#gateway.createSubscription(request);
+      return { id: request.name };
+    });
+  }
+
+  deleteSubscription(id: string): Promise<void> {
+    return this.#command(() => this.#gateway.deleteSubscription(id));
+  }
+
+  /**
+   * Ends the loop, waits for a running reconcile or command, closes the streams, then deletes every tap.
+   */
   async stop(): Promise<void> {
     this.#stopped = true;
     clearTimeout(this.#pollTimer);
     clearInterval(this.#statsTimer);
-    await this.#running;
+    await this.#chain;
     clearTimeout(this.#flushTimer);
     const handles = [...this.#handles.values()];
     this.#handles.clear();
@@ -159,11 +199,47 @@ export class Observer extends EventEmitter {
   #schedule(ms: number): void {
     if (this.#stopped) return;
     this.#pollTimer = setTimeout(() => {
-      this.#running = this.#tick().finally(() => this.#schedule(this.#pollMs));
+      void this.#exclusive(async () => {
+        if (!this.#stopped) await this.#refresh();
+      }).finally(() => this.#schedule(this.#pollMs));
     }, ms);
   }
 
-  async #tick(): Promise<void> {
+  /**
+   * Runs one function at a time, in the order asked. A reconcile that listed a topic before a command
+   * removed it would otherwise create its tap again afterwards.
+   */
+  #exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.#chain.then(fn);
+    // The queue goes on after a failure; the caller of this one still gets it.
+    this.#chain = run.catch(() => {});
+    return run;
+  }
+
+  /**
+   * A change the user asked for. The lists and taps are up to date when it settles, also after a failure,
+   * which may have changed something before it failed.
+   */
+  #command<T>(fn: () => Promise<T>): Promise<T> {
+    return this.#exclusive(async () => {
+      if (this.#stopped) throw new CommandError(503, 'The UI server is stopping.');
+      try {
+        return await fn();
+      } finally {
+        await this.#refresh();
+      }
+    });
+  }
+
+  /** Drops what is held of a topic that is gone, the messages not yet sent to the pages included. */
+  #forget(topicId: string): void {
+    this.#store.drop(topicId);
+    this.#stats.drop(topicId);
+    this.#pending = this.#pending.filter((m) => m.topicId !== topicId);
+  }
+
+  /** Lists the emulator and makes the taps and what is shown match it. */
+  async #refresh(): Promise<void> {
     let topicIds: string[];
     let listed: Listed[];
     try {
@@ -227,9 +303,8 @@ export class Observer extends EventEmitter {
         this.#attempt(h.topicId, async () => {
           this.#handles.delete(h.topicId);
           await closeStream(h);
+          this.#forget(h.topicId);
           await this.#gateway.deleteTap(h.tapId);
-          this.#store.drop(h.topicId);
-          this.#stats.drop(h.topicId);
         }),
       );
     }

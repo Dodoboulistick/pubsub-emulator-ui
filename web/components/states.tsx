@@ -48,8 +48,8 @@ export function NoSubscriptions() {
         </EmptyMedia>
         <EmptyTitle className="text-lg font-semibold">No subscriptions</EmptyTitle>
         <EmptyDescription>
-          Your apps create subscriptions on the emulator and they appear here. The UI's own tap subscriptions
-          are hidden.
+          Subscriptions made by your apps or with Create subscription appear here. The UI's own tap
+          subscriptions are hidden.
         </EmptyDescription>
       </EmptyHeader>
     </Empty>

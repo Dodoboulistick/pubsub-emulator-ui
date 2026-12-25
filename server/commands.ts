@@ -1,8 +1,17 @@
 // What every route that changes something needs: its input checked, and its failure turned into a status
 // and one line of text that the page shows as it is.
+import {
+  BACKOFF_ORDER,
+  endpointError,
+  LIMITS,
+  nameError,
+  TAP_PREFIX,
+  wholeNumberError,
+} from '../shared/rules.ts';
+import type { CreateSubscriptionRequest } from '../shared/types.ts';
 import type { OutgoingMessage } from './gateway.ts';
 
-export type CommandStatus = 400 | 404 | 409 | 502 | 503;
+export type CommandStatus = 400 | 403 | 404 | 409 | 502 | 503;
 
 /** A failure with the HTTP status and the text to answer with. */
 export class CommandError extends Error {
@@ -27,6 +36,15 @@ export function resourceId(raw: string): string {
     throw new CommandError(400, 'Not a valid name.');
   }
   return raw;
+}
+
+/** The subscription of a delete request. The UI's own taps are refused, whoever asks. */
+export function userSubscriptionId(raw: string): string {
+  const id = resourceId(raw);
+  if (id.startsWith(TAP_PREFIX)) {
+    throw new CommandError(403, 'This subscription belongs to the UI and cannot be deleted.');
+  }
+  return id;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -73,6 +91,86 @@ export function parseReplay(body: unknown): string {
     throw new CommandError(400, 'messageId must be text.');
   }
   return messageId;
+}
+
+/** The body of a create-topic request: the name, checked with the same rules as the form. */
+export function parseCreateTopic(body: unknown): string {
+  const name = isPlainObject(body) && typeof body.name === 'string' ? body.name : '';
+  const error = nameError(name);
+  if (error !== null) throw new CommandError(400, error);
+  return name;
+}
+
+function badField(field: string, error: string): never {
+  throw new CommandError(400, `${field}: ${error}`);
+}
+
+function isShortId(value: unknown): value is string {
+  return typeof value === 'string' && value !== '' && value.length <= MAX_ID && !value.includes('/');
+}
+
+/** An optional number of a request: absent, or a whole number within its limits. */
+function optionalNumber(
+  fields: Record<string, unknown>,
+  field: string,
+  { min, max }: { min: number; max: number },
+): number | undefined {
+  const value = fields[field];
+  if (value === undefined) return undefined;
+  const error = wholeNumberError(typeof value === 'number' ? String(value) : '', min, max);
+  if (error !== null) badField(field, error);
+  return value as number;
+}
+
+/** The body of a create-subscription request, every field checked again with the rules of the form. */
+export function parseCreateSubscription(body: unknown): CreateSubscriptionRequest {
+  const fields = isPlainObject(body) ? body : {};
+  const { topicId, pushEndpoint, ordering, filter, deadLetterTopic } = fields;
+
+  const name = typeof fields.name === 'string' ? fields.name : '';
+  const badName = nameError(name);
+  if (badName !== null) badField('name', badName);
+  if (topicId === undefined || topicId === '') badField('topicId', 'Pick a topic.');
+  if (!isShortId(topicId)) badField('topicId', 'Not a valid name.');
+  if (pushEndpoint !== undefined) {
+    const error = endpointError(typeof pushEndpoint === 'string' ? pushEndpoint : '');
+    if (error !== null) badField('pushEndpoint', error);
+  }
+  if (ordering !== undefined && typeof ordering !== 'boolean') badField('ordering', 'Must be true or false.');
+  const ackDeadlineSeconds = optionalNumber(fields, 'ackDeadlineSeconds', LIMITS.ackDeadlineSeconds);
+  if (filter !== undefined && typeof filter !== 'string') badField('filter', 'Must be text.');
+  if (deadLetterTopic !== undefined && !isShortId(deadLetterTopic)) {
+    badField('deadLetterTopic', 'Not a valid name.');
+  }
+  const maxDeliveryAttempts = optionalNumber(fields, 'maxDeliveryAttempts', LIMITS.maxDeliveryAttempts);
+  const retryMinSeconds = optionalNumber(fields, 'retryMinSeconds', LIMITS.retrySeconds);
+  const retryMaxSeconds = optionalNumber(fields, 'retryMaxSeconds', LIMITS.retrySeconds);
+  if (retryMinSeconds !== undefined && retryMaxSeconds !== undefined && retryMinSeconds > retryMaxSeconds) {
+    badField('retryMaxSeconds', BACKOFF_ORDER);
+  }
+
+  return {
+    name,
+    topicId,
+    pushEndpoint: pushEndpoint as string | undefined,
+    ordering,
+    ackDeadlineSeconds,
+    filter: filter || undefined,
+    deadLetterTopic,
+    maxDeliveryAttempts,
+    retryMinSeconds,
+    retryMaxSeconds,
+  };
+}
+
+/** A create the emulator refused because the name is taken is 409 with `text`; all else stays as it was. */
+export async function refuseDuplicate<T>(work: Promise<T>, text: string): Promise<T> {
+  try {
+    return await work;
+  } catch (e) {
+    if ((e as { code?: unknown } | null | undefined)?.code === 6) throw new CommandError(409, text);
+    throw e;
+  }
 }
 
 /** gRPC codes whose text is long and unclear: cancelled, deadline exceeded and unavailable. */

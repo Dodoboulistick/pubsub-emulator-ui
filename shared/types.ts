@@ -56,6 +56,25 @@ export type PublishRequest = { data: string; attributes: Record<string, string>;
 /** Reply of publish and replay. */
 export type PublishedDto = { topicId: string; messageId: string };
 
+/** Body of POST /api/subscriptions. Optional fields are left out when the user leaves them empty. */
+export type CreateSubscriptionRequest = {
+  name: string;
+  topicId: string;
+  /** Absent means pull. */
+  pushEndpoint?: string;
+  ordering?: boolean;
+  ackDeadlineSeconds?: number;
+  filter?: string;
+  /** Short ID of a topic in the same project. */
+  deadLetterTopic?: string;
+  maxDeliveryAttempts?: number;
+  retryMinSeconds?: number;
+  retryMaxSeconds?: number;
+};
+
+/** Reply of a create. */
+export type CreatedDto = { id: string };
+
 export type TopicStatsDto = { id: string; total: number; rate: number; buckets: number[] };
 
 export type StatsDto = {

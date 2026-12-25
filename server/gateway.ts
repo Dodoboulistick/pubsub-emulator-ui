@@ -1,9 +1,11 @@
 // The only module that imports @google-cloud/pubsub. Everything else talks to the Gateway interface.
 import { createHash } from 'node:crypto';
 import { PubSub } from '@google-cloud/pubsub';
-import type { SubscriptionDto } from '../shared/types.ts';
+import { TAP_PREFIX } from '../shared/rules.ts';
+import type { CreateSubscriptionRequest, SubscriptionDto } from '../shared/types.ts';
 
-export const TAP_PREFIX = 'pubsub-ui-tap--';
+export { TAP_PREFIX };
+
 const MAX_NAME = 255;
 const ADMIN = { timeout: 2000, maxRetries: 0 };
 const ALREADY_EXISTS = 6;
@@ -32,6 +34,13 @@ export interface Gateway {
   openTap(tapId: string, onMessage: (m: ReceivedMessage) => void, onError: (e: Error) => void): TapStream;
   /** Publishes one message and returns its ID. */
   publish(topicId: string, message: OutgoingMessage): Promise<string>;
+  createTopic(topicId: string): Promise<void>;
+  /** Deletes a topic, not its subscriptions. One that is already gone counts as deleted. */
+  deleteTopic(topicId: string): Promise<void>;
+  /** Creates a subscription of the user's with the options that are set, and no others. */
+  createSubscription(request: CreateSubscriptionRequest): Promise<void>;
+  /** Deletes a subscription of the user's, never a tap. One that is already gone counts as deleted. */
+  deleteSubscription(id: string): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -113,6 +122,11 @@ function assertTap(tapId: string): void {
   if (!isTap(tapId)) {
     throw new Error(`Refusing to touch subscription "${tapId}": not an app-owned tap`);
   }
+}
+
+/** A slash would make the client read an ID as a full resource name, which can name another project. */
+function assertShortId(id: string): void {
+  if (id.includes('/')) throw new Error(`Refusing the ID "${id}": it contains a slash`);
 }
 
 function codeOf(e: unknown): number | undefined {
@@ -201,6 +215,61 @@ export function createGateway(opts: { projectId: string; emulatorHost: string })
         attributes: message.attributes,
         ...(message.orderingKey === '' ? {} : { orderingKey: message.orderingKey }),
       });
+    },
+
+    async createTopic(topicId) {
+      assertShortId(topicId);
+      await pubsub.createTopic(topicId, ADMIN);
+    },
+
+    async deleteTopic(topicId) {
+      assertShortId(topicId);
+      try {
+        await pubsub.topic(topicId).delete(ADMIN);
+      } catch (e) {
+        if (codeOf(e) !== NOT_FOUND) throw e;
+      }
+    },
+
+    async createSubscription(request) {
+      const { name, topicId, pushEndpoint, ackDeadlineSeconds, filter, deadLetterTopic } = request;
+      const { maxDeliveryAttempts, retryMinSeconds: min, retryMaxSeconds: max } = request;
+      for (const id of [name, topicId, deadLetterTopic ?? '']) assertShortId(id);
+      if (isTap(name)) throw new Error(`Refusing to create "${name}": the name is reserved for taps`);
+      await pubsub.topic(topicId).createSubscription(name, {
+        ...(pushEndpoint === undefined ? {} : { pushConfig: { pushEndpoint } }),
+        ...(ackDeadlineSeconds === undefined ? {} : { ackDeadlineSeconds }),
+        ...(request.ordering ? { enableMessageOrdering: true } : {}),
+        ...(filter === undefined ? {} : { filter }),
+        ...(deadLetterTopic === undefined
+          ? {}
+          : {
+              deadLetterPolicy: {
+                deadLetterTopic: `projects/${opts.projectId}/topics/${deadLetterTopic}`,
+                maxDeliveryAttempts,
+              },
+            }),
+        ...(min === undefined && max === undefined
+          ? {}
+          : {
+              retryPolicy: {
+                ...(min === undefined ? {} : { minimumBackoff: { seconds: min } }),
+                ...(max === undefined ? {} : { maximumBackoff: { seconds: max } }),
+              },
+            }),
+        gaxOpts: ADMIN,
+      });
+    },
+
+    async deleteSubscription(id) {
+      assertShortId(id);
+      // deleteTap stays the only way to remove a tap.
+      if (isTap(id)) throw new Error(`Refusing to delete the tap "${id}" as a user subscription`);
+      try {
+        await pubsub.subscription(id).delete(ADMIN);
+      } catch (e) {
+        if (codeOf(e) !== NOT_FOUND) throw e;
+      }
     },
 
     async close() {

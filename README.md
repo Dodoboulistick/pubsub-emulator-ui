@@ -1,6 +1,6 @@
 # Pub/Sub Emulator UI
 
-A small web page for your local Google Cloud Pub/Sub emulator. It shows live traffic while you work, and it runs next to your apps without taking messages from their subscriptions.
+A small web page for your local Google Cloud Pub/Sub emulator. It shows live traffic while you work, lets you set up and send test cases, and runs next to your apps without taking messages from their subscriptions.
 
 What you get:
 
@@ -8,6 +8,9 @@ What you get:
 - **All topics** and **one topic**: a live feed of messages, with pause, search and a topic filter.
 - **Message detail**: the full payload as pretty JSON, text, base64 or hex, plus attributes and the ordering key.
 - **Topics** and **Subscriptions**: which subscriptions receive from which topic, and the settings of each one (type, ack deadline, ordering, filter, dead-letter topic, retry policy). This is usually where you find out why an app gets no message.
+- **Publish**: send a message to any topic, as text (with a JSON check) or Base64, with attributes and an ordering key.
+- **Replay** and **Edit and republish**: send a message from the feed again, byte for byte, or change it first. The copies are marked `replayed`.
+- **Create and delete** topics and subscriptions, pull or push, with filter, dead-letter and retry settings. A delete says first what stops working.
 - Light and dark theme.
 
 No Docker, no database. Everything stays in memory.
@@ -64,7 +67,7 @@ The page itself keeps the latest 2,000 messages over all topics and 500 per topi
 
 ## How it observes
 
-For each topic the UI creates its own pull subscription named `pubsub-ui-tap--<topic>` and acknowledges what it receives. Your own subscriptions are only listed, never read, so your apps get every message exactly as before. The taps are hidden from every list and count, and removed when you press Ctrl+C. If a test teardown deletes them (or the emulator restarts and forgets them), they come back within about a second.
+For each topic the UI creates its own pull subscription named `pubsub-ui-tap--<topic>` and acknowledges what it receives. Your own subscriptions are never read, so your apps get every message exactly as before, and they change only when you delete one yourself. The taps are hidden from every list and count, cannot be deleted from the UI, and are removed when you press Ctrl+C. If a test teardown deletes them (or the emulator restarts and forgets them), they come back within about a second.
 
 The sidebar shows the emulator host and the project, and the header shows whether the emulator is reachable. While the emulator is down it says so and keeps the last topics and messages on screen. If you restart the UI server, an open tab reconnects by itself.
 
@@ -77,5 +80,6 @@ Subscriptions an app creates, changes or deletes show up within about a second, 
 - Only emulators on this machine are accepted (`localhost`, `127.0.0.0/8` or `[::1]`). There is no way to point it at a real Google Cloud project.
 - The emulator listens on `::1:8085` by default. If the page cannot reach it, start the emulator with `--host-port=127.0.0.1:8085`, as in the script above.
 - Run one UI instance per emulator and project. Two instances would share tap names and delete each other's taps.
-- The Topics and Subscriptions screens are read-only.
+- A replayed or republished message goes to every subscription of the topic, not only the one you are debugging.
+- The `replayed` badge is remembered by the open page only: it is gone after a reload.
 - The server listens on 127.0.0.1 only and refuses requests whose `Host` is not `localhost`, `127.0.0.1` or `[::1]`, and unsafe requests from other origins. It sends no CORS headers.

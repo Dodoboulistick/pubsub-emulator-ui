@@ -1,4 +1,9 @@
 import { Link } from '@tanstack/react-router';
+import { Trash2Icon } from 'lucide-react';
+import { useState } from 'react';
+import { CreateButton } from '@/components/create-button';
+import { DeleteDialog, type DeleteTarget, deleteTarget } from '@/components/delete-dialog';
+import { DELETE_ICON, RowAction } from '@/components/row-action';
 import { NoSubscriptions } from '@/components/states';
 import { SubscriptionPanel } from '@/components/subscription-panel';
 import { Truncated, TruncatedAs } from '@/components/truncated';
@@ -7,6 +12,7 @@ import { Card, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatDuration } from '@/lib/format';
+import { openCreateSubscription } from '@/lib/ui-store';
 import type { SubscriptionDto, TopicDto } from '../../shared/types.ts';
 import { useLive } from '../live.ts';
 
@@ -77,19 +83,29 @@ export type SubscriptionsTableProps = {
   /** The name of the subscription whose panel is open. */
   selected?: string | null;
   onSelect?: (name: string) => void;
+  onCreate?: () => void;
+  onDelete?: (name: string) => void;
 };
 
 /**
  * One row per subscription, alphabetical. The name is a button stretched over its row, so a click
  * anywhere or Enter on it selects; the links in the row sit above it and keep working.
  */
-export function SubscriptionsTable({ subscriptions, topics, selected, onSelect }: SubscriptionsTableProps) {
+export function SubscriptionsTable({
+  subscriptions,
+  topics,
+  selected,
+  onSelect,
+  onCreate,
+  onDelete,
+}: SubscriptionsTableProps) {
   const known = new Set(topics.map((t) => t.id));
   const sorted = [...subscriptions].sort(byId);
   return (
     <Card className="gap-0 bg-background py-0">
-      <CardHeader className="border-b bg-card py-4">
+      <CardHeader className="items-center border-b bg-card py-4">
         <CardTitle className="text-sm font-semibold">Subscriptions</CardTitle>
+        <CreateButton label="Create subscription" onClick={onCreate} />
       </CardHeader>
       {sorted.length === 0 ? (
         <div className="p-4">
@@ -106,6 +122,9 @@ export function SubscriptionsTable({ subscriptions, topics, selected, onSelect }
               <TableHead className={HEAD}>Ordering</TableHead>
               <TableHead className={HEAD}>Filter</TableHead>
               <TableHead className={HEAD}>Dead letter</TableHead>
+              <TableHead>
+                <span className="sr-only">Actions</span>
+              </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -149,6 +168,18 @@ export function SubscriptionsTable({ subscriptions, topics, selected, onSelect }
                 <TableCell className="max-w-48 font-mono text-xs">
                   <DeadLetterCell name={s.deadLetterTopic} known={known} />
                 </TableCell>
+                <TableCell>
+                  {/* Above the stretched row button, so it never opens the panel. */}
+                  <div className="relative z-10 ml-auto flex w-fit">
+                    <RowAction
+                      label={`Delete subscription ${s.id}`}
+                      className={DELETE_ICON}
+                      onClick={() => onDelete?.(s.id)}
+                    >
+                      <Trash2Icon aria-hidden="true" />
+                    </RowAction>
+                  </div>
+                </TableCell>
               </TableRow>
             ))}
           </TableBody>
@@ -161,11 +192,12 @@ export function SubscriptionsTable({ subscriptions, topics, selected, onSelect }
 /** Rows of the final height before the first snapshot. */
 export function SubscriptionsSkeleton() {
   return (
-    <Card className="gap-0 py-0" aria-hidden="true" data-testid="subscriptions-skeleton">
-      <CardHeader className="border-b py-4">
-        <Skeleton className="h-5 w-28" />
+    <Card className="gap-0 py-0" data-testid="subscriptions-skeleton">
+      <CardHeader className="items-center border-b py-4">
+        <Skeleton className="h-5 w-28" aria-hidden="true" />
+        <CreateButton label="Create subscription" />
       </CardHeader>
-      <div className="flex flex-col gap-2 p-4">
+      <div className="flex flex-col gap-2 p-4" aria-hidden="true">
         {[0, 1, 2, 3].map((i) => (
           <Skeleton key={i} className="h-8 w-full" />
         ))}
@@ -184,6 +216,8 @@ export function SubscriptionsPage({
   const startedAt = useLive((s) => s.startedAt);
   const subscriptions = useLive((s) => s.subscriptions);
   const topics = useLive((s) => s.topics);
+  // Held by the page, not the row: the row is gone before the reply to the delete arrives.
+  const [deleting, setDeleting] = useState<DeleteTarget | null>(null);
   return (
     <div className="flex flex-col gap-6 p-6">
       {startedAt === null ? (
@@ -194,8 +228,11 @@ export function SubscriptionsPage({
           topics={topics}
           selected={selected}
           onSelect={onSelect}
+          onCreate={() => openCreateSubscription()}
+          onDelete={(name) => setDeleting(deleteTarget('subscription', name))}
         />
       )}
+      <DeleteDialog target={deleting} onClose={() => setDeleting(null)} />
       <SubscriptionPanel
         subscription={selectedSubscription(subscriptions, selected)}
         onClose={() => onSelect?.(null)}

@@ -12,10 +12,11 @@ import { NAV_ITEMS } from '../web/components/app-shell.tsx';
 import { SubscriptionConfig } from '../web/components/subscription-panel.tsx';
 import {
   parseSubscriptionsSearch,
+  SubscriptionsSkeleton,
   SubscriptionsTable,
   selectedSubscription,
 } from '../web/pages/subscriptions.tsx';
-import { TopicsTable } from '../web/pages/topics.tsx';
+import { TopicsSkeleton, TopicsTable } from '../web/pages/topics.tsx';
 import { createAppRouter } from '../web/router.tsx';
 import { sub } from './helpers.ts';
 
@@ -83,8 +84,29 @@ describe('SubscriptionsTable', () => {
     expect([...order].sort((a, b) => a - b)).toEqual(order);
   });
 
+  test('every row has a delete button, under a header only screen readers see', async () => {
+    const out = await inRouter(
+      <SubscriptionsTable subscriptions={[sub('a-sub', 'orders'), sub('b-sub', null)]} topics={topics} />,
+    );
+    for (const id of ['a-sub', 'b-sub']) expect(out).toContain(`aria-label="Delete subscription ${id}"`);
+    expect(out).toMatch(/<th[^>]*><span class="sr-only">Actions<\/span><\/th>/);
+  });
+
+  test('Create subscription is there with and without rows, and disabled in the skeleton', async () => {
+    for (const list of [[sub('a-sub', 'orders')], []]) {
+      const out = await inRouter(
+        <SubscriptionsTable subscriptions={list} topics={topics} onCreate={() => {}} />,
+      );
+      expect(buttonTag(out, 'Create subscription')).toContain('data-focus-fallback=""');
+      expect(buttonTag(out, 'Create subscription')).not.toContain('disabled=""');
+    }
+    const skeleton = renderToStaticMarkup(<SubscriptionsSkeleton />);
+    expect(buttonTag(skeleton, 'Create subscription')).toContain('disabled=""');
+  });
+
   test('renders No subscriptions for an empty list', async () => {
     const out = await inRouter(<SubscriptionsTable subscriptions={[]} topics={topics} />);
+    expect(out).toContain('Subscriptions made by your apps or with Create subscription appear here.');
     expect(out).toContain('No subscriptions');
     expect(out).toContain('The UI&#x27;s own tap subscriptions are hidden.');
   });
@@ -114,13 +136,27 @@ const stats = (topics: { id: string; total: number; rate: number }[]): StatsDto 
   topics: topics.map((t) => ({ ...t, buckets: [] })),
 });
 
+/** The opening tag of the button that reads `label`. */
+function buttonTag(out: string, label: string): string {
+  const found = [...out.matchAll(/(<button[^>]*>)(.*?)<\/button>/g)].find((m) => m[2]?.endsWith(label));
+  return found?.[1] ?? '';
+}
+
+const createButton = (out: string) => buttonTag(out, 'Create topic');
 describe('TopicsTable', () => {
   const topics: TopicDto[] = [
     { id: 'orders', observingSince: new Date(2026, 11, 22, 14, 2, 11).toISOString() },
     { id: 'audit', observingSince: new Date(2026, 11, 22, 9, 0, 5).toISOString() },
     { id: 'quiet', observingSince: null },
   ];
-  const props = { emulatorHost: 'localhost:8085', projectId: 'demo', onPublish: () => {} };
+  const props = {
+    emulatorHost: 'localhost:8085',
+    projectId: 'demo',
+    onCreate: () => {},
+    onPublish: () => {},
+    onAddSubscription: () => {},
+    onDelete: () => {},
+  };
 
   test('lists topics alphabetically with the count of their subscriptions and a link to each feed', async () => {
     const subs = [sub('w1', 'orders'), sub('w2', 'orders'), sub('a1', 'audit')];
@@ -181,12 +217,39 @@ describe('TopicsTable', () => {
     expect(out).toContain('4.2');
   });
 
-  test('every row has a publish button, under a header only screen readers see', async () => {
+  test('every row has its actions in order, under a header only screen readers see', async () => {
     const out = await inRouter(
       <TopicsTable topics={topics} subscriptions={[]} stats={stats([])} {...props} />,
     );
-    for (const id of ['audit', 'orders', 'quiet']) expect(out).toContain(`aria-label="Publish to ${id}"`);
+    for (const id of ['audit', 'orders', 'quiet']) {
+      const labels = [`Publish to ${id}`, `Add subscription to ${id}`, `Delete topic ${id}`];
+      const at = labels.map((l) => out.indexOf(`aria-label="${l}"`));
+      expect(at.every((i) => i >= 0)).toBe(true);
+      expect([...at].sort((a, b) => a - b)).toEqual(at);
+    }
     expect(out).toMatch(/<th[^>]*><span class="sr-only">Actions<\/span><\/th>/);
+  });
+
+  test('Create topic is there with and without rows, and disabled in the skeleton', async () => {
+    for (const list of [topics, []]) {
+      const out = await inRouter(
+        <TopicsTable topics={list} subscriptions={[]} stats={stats([])} {...props} />,
+      );
+      expect(createButton(out)).toContain('data-focus-fallback=""');
+      expect(createButton(out)).not.toContain('disabled=""');
+    }
+    const skeleton = renderToStaticMarkup(<TopicsSkeleton />);
+    expect(createButton(skeleton)).toContain('disabled=""');
+  });
+
+  test('no tap appears in either table', async () => {
+    const subs = [sub('orders-worker', 'orders')];
+    for (const table of [
+      <TopicsTable key="t" topics={topics} subscriptions={subs} stats={stats([])} {...props} />,
+      <SubscriptionsTable key="s" topics={topics} subscriptions={subs} />,
+    ]) {
+      expect(await inRouter(table)).not.toContain('pubsub-ui-tap--');
+    }
   });
 
   test('renders No topics yet with zero topics', async () => {

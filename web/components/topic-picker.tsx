@@ -19,9 +19,14 @@ export type TopicPickerProps = {
   /** The id of the error text under the field. */
   describedBy?: string;
   onBlur?: () => void;
+  /** Adds an item above the topics that stands for no topic; the value is then null. */
+  noneLabel?: string;
 };
 
-/** One topic out of the listed ones, searchable by typing. */
+/** The value of that item: no topic can have this name. */
+const NONE = '';
+
+/** One topic out of the listed ones, or none, searchable by typing. */
 export function TopicPicker({
   id,
   topics,
@@ -31,9 +36,16 @@ export function TopicPicker({
   invalid,
   describedBy,
   onBlur,
+  noneLabel,
 }: TopicPickerProps) {
+  const withNone = noneLabel !== undefined;
   return (
-    <Combobox items={[...topics]} value={value} onValueChange={(next) => onChange(next as string | null)}>
+    <Combobox
+      items={withNone ? [NONE, ...topics] : [...topics]}
+      value={withNone ? (value ?? NONE) : value}
+      onValueChange={(next) => onChange(next === NONE ? null : (next as string | null))}
+      itemToStringLabel={(item: string) => (item === NONE ? (noneLabel ?? '') : item)}
+    >
       <ComboboxInput
         id={id}
         ref={inputRef}
@@ -51,7 +63,11 @@ export function TopicPicker({
         <ComboboxList>
           {(topicId: string) => (
             <ComboboxItem key={topicId} value={topicId}>
-              <Truncated text={topicId} className="flex-1 font-mono text-xs" />
+              {topicId === NONE ? (
+                <span className="flex-1 text-xs">{noneLabel}</span>
+              ) : (
+                <Truncated text={topicId} className="flex-1 font-mono text-xs" />
+              )}
             </ComboboxItem>
           )}
         </ComboboxList>

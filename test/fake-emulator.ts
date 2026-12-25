@@ -171,6 +171,10 @@ export async function startFakeEmulator(
     >(({ request }) => {
       if (subs.has(request.name)) throw fail(grpc.status.ALREADY_EXISTS, 'subscription exists');
       if (!topics.has(request.topic)) throw fail(grpc.status.NOT_FOUND, 'topic not found');
+      // Not a filter parser: enough to have one filter that is refused.
+      if ((request.filter?.split('"').length ?? 1) % 2 === 0) {
+        throw fail(grpc.status.INVALID_ARGUMENT, 'invalid filter: unbalanced double quotes');
+      }
       const sub: Sub = {
         name: request.name,
         topic: request.topic,

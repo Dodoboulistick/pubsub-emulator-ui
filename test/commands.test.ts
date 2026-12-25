@@ -34,7 +34,7 @@ const observedOn = (feed: Events, id: string) => {
 };
 
 /** node:http rather than fetch: fetch cannot send a foreign Origin. */
-function post(url: string, body: string, headers: Record<string, string> = {}): Promise<Reply> {
+function send(method: string, url: string, body = '', headers: Record<string, string> = {}): Promise<Reply> {
   const u = new URL(url);
   return new Promise((resolve, reject) => {
     const req = httpRequest(
@@ -42,9 +42,10 @@ function post(url: string, body: string, headers: Record<string, string> = {}): 
         hostname: u.hostname,
         port: u.port,
         path: u.pathname,
-        method: 'POST',
+        method,
         headers: {
-          'content-type': 'application/json',
+          // A DELETE has no body, so the page sends no content type with it.
+          ...(method === 'POST' ? { 'content-type': 'application/json' } : {}),
           'content-length': String(Buffer.byteLength(body)),
           ...headers,
         },
@@ -62,6 +63,9 @@ function post(url: string, body: string, headers: Record<string, string> = {}): 
     req.end(body);
   });
 }
+
+const post = (url: string, body: string, headers?: Record<string, string>) =>
+  send('POST', url, body, headers);
 
 /** An app subscription that keeps what it receives. */
 async function appSubscription(target: Target, topicId: string, name: string, ordering = false) {
@@ -439,4 +443,333 @@ describe.skipIf(process.env.E2E_EMULATOR_HOST)('publishing with the emulator sto
       await fake.stop();
     }
   });
+});
+
+describe('POST /api/topics', () => {
+  let target: Target;
+  let app: Awaited<ReturnType<typeof startApp>>;
+  let feed: Events;
+
+  const create = (body: unknown, headers?: Record<string, string>) =>
+    post(`${app.url}/api/topics`, JSON.stringify(body), headers);
+  const topicNames = async () => {
+    const [topics] = await target.admin.getTopics();
+    return topics.map((t) => t.name.slice(t.name.lastIndexOf('/') + 1)).sort();
+  };
+
+  beforeAll(async () => {
+    target = await startTarget();
+    app = await startApp(appConfig(target.host, target.projectId));
+    feed = await openEvents(`${app.url}/api/events`);
+  });
+
+  afterAll(async () => {
+    feed?.close();
+    await app?.stop();
+    await target.stop();
+  });
+
+  test('a created topic is observed by the time of the reply, so the next message shows', async () => {
+    const res = await create({ name: 'fresh' });
+    expect(res).toEqual({ status: 201, body: '{"id":"fresh"}' });
+
+    // No wait: the tap has to be there already.
+    const messageId = await target.admin.topic('fresh').publishMessage({ data: Buffer.from('first') });
+    await waitFor(() => seenOn(feed).some((m) => m.messageId === messageId), 3000, 'the first message');
+    expect(observedOn(feed, 'fresh')).toBe(true);
+  });
+
+  test('a name that exists is 409', async () => {
+    expect((await create({ name: 'twice' })).status).toBe(201);
+    expect(await create({ name: 'twice' })).toEqual({
+      status: 409,
+      body: 'A topic named twice already exists.',
+    });
+  });
+
+  test('a name the rules refuse is 400 with the rule, and nothing is created', async () => {
+    const before = await topicNames();
+    const cases: [unknown, string][] = [
+      [{ name: 'pubsub-ui-tap--x' }, 'Names starting with "pubsub-ui-tap--" are reserved for this UI.'],
+      [{ name: 'goog-x' }, 'Names cannot start with "goog".'],
+      [{ name: 'ab' }, 'Use 3 to 255 characters.'],
+      [{ name: 'projects/other/topics/x' }, 'Use letters, numbers and - _ . ~ + % only.'],
+      [{}, 'Enter a name.'],
+      [{ name: 7 }, 'Enter a name.'],
+      [null, 'Enter a name.'],
+    ];
+    for (const [body, reason] of cases) {
+      expect(await create(body), JSON.stringify(body)).toEqual({ status: 400, body: reason });
+    }
+    expect(await topicNames()).toEqual(before);
+  });
+
+  test('a foreign Origin gets 403 and creates nothing', async () => {
+    const res = await create({ name: 'forged' }, { origin: 'http://evil.example' });
+    expect(res.status).toBe(403);
+    expect((await create({ name: 'forged' }, { 'content-type': 'text/plain' })).status).toBe(415);
+    expect(await topicNames()).not.toContain('forged');
+  });
+});
+
+describe('DELETE /api/topics/:topicId and /api/subscriptions/:id', () => {
+  let target: Target;
+  let app: Awaited<ReturnType<typeof startApp>>;
+  let feed: Events;
+
+  const remove = (kind: 'topics' | 'subscriptions', id: string, headers?: Record<string, string>) =>
+    send('DELETE', `${app.url}/api/${kind}/${encodeURIComponent(id)}`, '', headers);
+  const observed = (topicId: string) =>
+    waitFor(() => observedOn(feed, topicId), 5000, `${topicId} to be observed`);
+  const shortName = (name: string) => name.slice(name.lastIndexOf('/') + 1);
+  const topicNames = async () => (await target.admin.getTopics())[0].map((t) => shortName(t.name));
+  const subNames = async () => (await target.admin.getSubscriptions())[0].map((s) => shortName(s.name));
+  /** The subscriptions as the page has them: the last list it was sent. */
+  const listed = () => {
+    const last = [...feed.events]
+      .reverse()
+      .find((e) => e.event === 'subscriptions' || e.event === 'snapshot');
+    return last?.event === 'snapshot'
+      ? (last.data as Snapshot).subscriptions
+      : ((last?.data ?? []) as Snapshot['subscriptions']);
+  };
+
+  beforeAll(async () => {
+    target = await startTarget();
+    app = await startApp(appConfig(target.host, target.projectId));
+    feed = await openEvents(`${app.url}/api/events`);
+  });
+
+  afterAll(async () => {
+    feed?.close();
+    await app?.stop();
+    await target.stop();
+  });
+
+  test('a deleted topic takes its tap with it and leaves its subscriptions in place', async () => {
+    await target.admin.topic('doomed').create();
+    await target.admin.topic('doomed').createSubscription('doomed-worker');
+    await observed('doomed');
+    await waitFor(() => listed().some((s) => s.id === 'doomed-worker'), 5000, 'the subscription');
+
+    expect(await remove('topics', 'doomed')).toEqual({ status: 204, body: '' });
+
+    expect(await topicNames()).not.toContain('doomed');
+    expect(await subNames()).toContain('doomed-worker');
+    expect(await subNames()).not.toContain('pubsub-ui-tap--doomed');
+    await waitFor(
+      () => listed().find((s) => s.id === 'doomed-worker')?.topicId === null,
+      3000,
+      'the subscription to lose its topic',
+    );
+    // Already gone counts as done.
+    expect((await remove('topics', 'doomed')).status).toBe(204);
+  });
+
+  test('a subscription is deleted, and deleting it again or twice at once is fine', async () => {
+    await target.admin.topic('kept').create();
+    await target.admin.topic('kept').createSubscription('gone-worker');
+    await target.admin.topic('kept').createSubscription('raced-worker');
+
+    expect(await remove('subscriptions', 'gone-worker')).toEqual({ status: 204, body: '' });
+    expect(await subNames()).not.toContain('gone-worker');
+    expect((await remove('subscriptions', 'gone-worker')).status).toBe(204);
+
+    const both = await Promise.all([1, 2].map(() => remove('subscriptions', 'raced-worker')));
+    expect(both.map((r) => r.status)).toEqual([204, 204]);
+    expect(await subNames()).not.toContain('raced-worker');
+    expect(await topicNames()).toContain('kept');
+  });
+
+  test('two deletes of one topic at once are both 204', async () => {
+    await target.admin.topic('raced').create();
+    await observed('raced');
+    const both = await Promise.all([1, 2].map(() => remove('topics', 'raced')));
+    expect(both.map((r) => r.status)).toEqual([204, 204]);
+    expect(await topicNames()).not.toContain('raced');
+    expect(await subNames()).not.toContain('pubsub-ui-tap--raced');
+  });
+
+  test('a tap cannot be deleted by any name, and goes on delivering', async () => {
+    await target.admin.topic('watched').create();
+    await observed('watched');
+    const tap = 'pubsub-ui-tap--watched';
+
+    expect(await remove('subscriptions', tap)).toEqual({
+      status: 403,
+      body: 'This subscription belongs to the UI and cannot be deleted.',
+    });
+    expect(await remove('subscriptions', `projects/${target.projectId}/subscriptions/${tap}`)).toEqual({
+      status: 400,
+      body: 'Not a valid name.',
+    });
+    expect(await subNames()).toContain(tap);
+
+    const messageId = await target.admin.topic('watched').publishMessage({ data: Buffer.from('still') });
+    await waitFor(() => seenOn(feed).some((m) => m.messageId === messageId), 3000, 'the message');
+  });
+
+  test('a foreign Origin gets 403 and deletes nothing', async () => {
+    await target.admin.topic('safe').create();
+    await target.admin.topic('safe').createSubscription('safe-worker');
+    const evil = { origin: 'http://evil.example' };
+
+    expect((await remove('topics', 'safe', evil)).status).toBe(403);
+    expect((await remove('subscriptions', 'safe-worker', evil)).status).toBe(403);
+    expect((await remove('topics', 'projects/other/topics/safe')).status).toBe(400);
+    expect(await topicNames()).toContain('safe');
+    expect(await subNames()).toContain('safe-worker');
+  });
+});
+
+describe('POST /api/subscriptions', () => {
+  let target: Target;
+  let app: Awaited<ReturnType<typeof startApp>>;
+  let feed: Events;
+
+  const create = (body: unknown, headers?: Record<string, string>) =>
+    post(`${app.url}/api/subscriptions`, JSON.stringify(body), headers);
+  /** The subscription as the page is told about it. */
+  const listed = (id: string) =>
+    waitFor(
+      () =>
+        [...feed.events]
+          .reverse()
+          .filter((e) => e.event === 'subscriptions')
+          .flatMap((e) => e.data as Snapshot['subscriptions'])
+          .find((s) => s.id === id),
+      3000,
+      `${id} in the list`,
+    );
+
+  beforeAll(async () => {
+    target = await startTarget();
+    app = await startApp(appConfig(target.host, target.projectId));
+    feed = await openEvents(`${app.url}/api/events`);
+    await target.admin.topic('orders').create();
+    await target.admin.topic('orders-dead').create();
+  });
+
+  afterAll(async () => {
+    feed?.close();
+    await app?.stop();
+    await target.stop();
+  });
+
+  test('a subscription has every option that was chosen', async () => {
+    const res = await create({
+      name: 'full-worker',
+      topicId: 'orders',
+      pushEndpoint: 'http://localhost:3000/pubsub',
+      ordering: true,
+      ackDeadlineSeconds: 30,
+      filter: 'attributes.type = "order"',
+      deadLetterTopic: 'orders-dead',
+      maxDeliveryAttempts: 7,
+      retryMinSeconds: 5,
+      retryMaxSeconds: 60,
+    });
+    expect(res).toEqual({ status: 201, body: '{"id":"full-worker"}' });
+    expect(await listed('full-worker')).toEqual({
+      id: 'full-worker',
+      topicId: 'orders',
+      pushEndpoint: 'http://localhost:3000/pubsub',
+      ackDeadlineSeconds: 30,
+      ordering: true,
+      filter: 'attributes.type = "order"',
+      deadLetterTopic: 'orders-dead',
+      maxDeliveryAttempts: 7,
+      retryMinSeconds: 5,
+      retryMaxSeconds: 60,
+      retainAcked: false,
+      expirationSeconds: expect.toSatisfy((v: unknown) => v === null || typeof v === 'number'),
+    });
+  });
+
+  test('with only a name and a topic, the optional settings stay unset', async () => {
+    expect((await create({ name: 'bare-worker', topicId: 'orders' })).status).toBe(201);
+    expect(await listed('bare-worker')).toMatchObject({
+      topicId: 'orders',
+      pushEndpoint: null,
+      ordering: false,
+      filter: null,
+      deadLetterTopic: null,
+      maxDeliveryAttempts: null,
+      retryMinSeconds: null,
+      retryMaxSeconds: null,
+    });
+  });
+
+  test('a name that exists is 409 and the first settings stay', async () => {
+    const first = { name: 'once-worker', topicId: 'orders', ackDeadlineSeconds: 20 };
+    expect((await create(first)).status).toBe(201);
+    expect(await create({ ...first, ackDeadlineSeconds: 40 })).toEqual({
+      status: 409,
+      body: 'A subscription named once-worker already exists.',
+    });
+    const [meta] = await target.admin.subscription('once-worker').getMetadata();
+    expect(meta.ackDeadlineSeconds).toBe(20);
+  });
+
+  test('two creates of one name at once give one 201 and one 409', async () => {
+    const body = { name: 'raced-worker', topicId: 'orders' };
+    const both = await Promise.all([create(body), create(body)]);
+    expect(both.map((r) => r.status).sort()).toEqual([201, 409]);
+  });
+
+  test('a missing topic is 404', async () => {
+    expect(await create({ name: 'lost-worker', topicId: 'nowhere' })).toEqual({
+      status: 404,
+      body: 'The topic or the dead-letter topic no longer exists on the emulator.',
+    });
+  });
+
+  test('a field the rules refuse is 400 with its name, and nothing is created', async () => {
+    const ok = { name: 'checked-worker', topicId: 'orders' };
+    const cases: [unknown, string][] = [
+      [
+        { ...ok, name: 'pubsub-ui-tap--orders' },
+        'name: Names starting with "pubsub-ui-tap--" are reserved for this UI.',
+      ],
+      [{ topicId: 'orders' }, 'name: Enter a name.'],
+      [{ name: 'checked-worker' }, 'topicId: Pick a topic.'],
+      [{ ...ok, topicId: 'projects/other/topics/orders' }, 'topicId: Not a valid name.'],
+      [{ ...ok, pushEndpoint: 'localhost:3000' }, 'pushEndpoint: Enter an http or https URL.'],
+      [{ ...ok, pushEndpoint: 7 }, 'pushEndpoint: Enter an http or https URL.'],
+      [{ ...ok, ordering: 'yes' }, 'ordering: Must be true or false.'],
+      [{ ...ok, ackDeadlineSeconds: 5 }, 'ackDeadlineSeconds: Enter a whole number from 10 to 600.'],
+      [{ ...ok, ackDeadlineSeconds: '30' }, 'ackDeadlineSeconds: Enter a whole number from 10 to 600.'],
+      [{ ...ok, filter: {} }, 'filter: Must be text.'],
+      [{ ...ok, deadLetterTopic: 'a/b' }, 'deadLetterTopic: Not a valid name.'],
+      [
+        { ...ok, deadLetterTopic: 'orders-dead', maxDeliveryAttempts: 4 },
+        'maxDeliveryAttempts: Enter a whole number from 5 to 100.',
+      ],
+      [{ ...ok, retryMinSeconds: null }, 'retryMinSeconds: Enter a whole number from 0 to 600.'],
+      [{ ...ok, retryMaxSeconds: 601 }, 'retryMaxSeconds: Enter a whole number from 0 to 600.'],
+      [
+        { ...ok, retryMinSeconds: 60, retryMaxSeconds: 5 },
+        'retryMaxSeconds: The minimum cannot be larger than the maximum.',
+      ],
+    ];
+    for (const [body, reason] of cases) {
+      expect(await create(body), JSON.stringify(body)).toEqual({ status: 400, body: reason });
+    }
+    expect((await create(ok, { origin: 'http://evil.example' })).status).toBe(403);
+    const [subs] = await target.admin.getSubscriptions();
+    expect(subs.map((s) => s.name).filter((n) => n.includes('checked-worker'))).toEqual([]);
+  });
+
+  // Only the fake is known to check a filter; see test/EMULATOR.md.
+  test.skipIf(process.env.E2E_EMULATOR_HOST)(
+    'a filter the emulator refuses is 400 with its text',
+    async () => {
+      expect(await create({ name: 'quoted-worker', topicId: 'orders', filter: 'attributes.a = "x' })).toEqual(
+        {
+          status: 400,
+          body: 'invalid filter: unbalanced double quotes',
+        },
+      );
+    },
+  );
 });

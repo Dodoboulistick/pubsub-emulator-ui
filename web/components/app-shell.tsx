@@ -8,6 +8,8 @@ import {
   SendIcon,
 } from 'lucide-react';
 import { ConnectionBanner, StatusPill } from '@/components/connection';
+import { CreateSubscriptionPanel } from '@/components/create-subscription-panel';
+import { CreateTopicPanel } from '@/components/create-topic-panel';
 import { PublishPanel } from '@/components/publish-panel';
 import { NoTopics, TopicListSkeleton } from '@/components/states';
 import { ThemeToggle } from '@/components/theme-toggle';
@@ -199,6 +201,8 @@ export function AppShell() {
           <Outlet />
         </div>
         <PublishPanel />
+        <CreateTopicPanel />
+        <CreateSubscriptionPanel />
       </SidebarInset>
     </SidebarProvider>
   );

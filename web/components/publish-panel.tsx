@@ -350,10 +350,12 @@ export function PublishFormView({
 export function PublishPanel() {
   const panel = useUi((s) => s.panel);
   const shared = useUi((s) => s.draft);
+  // The other panels are not this one's to show.
+  const mine = panel?.kind === 'publish' || panel?.kind === 'republish' ? panel : null;
   // What was shown last, so that the panel does not change its content while it slides away.
-  const last = useRef<Panel>({ kind: 'publish' });
-  if (panel) last.current = panel;
-  const open = panel !== null;
+  const last = useRef<Extract<Panel, { kind: 'publish' | 'republish' }>>({ kind: 'publish' });
+  if (mine) last.current = mine;
+  const open = mine !== null;
   const republish = last.current.kind === 'republish' ? last.current : null;
   const draft = republish ? republish.draft : shared;
   const source = republish?.source;

@@ -18,7 +18,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
     "test": "vitest run",
-    "test:emulator": "E2E_EMULATOR_HOST=${E2E_EMULATOR_HOST:-localhost:8085} vitest run test/e2e.test.ts test/lifecycle.test.ts",
+    "test:emulator": "E2E_EMULATOR_HOST=${E2E_EMULATOR_HOST:-localhost:8085} vitest run test/e2e.test.ts test/lifecycle.test.ts test/commands.test.ts",
     "demo": "vite build && node test/demo.ts"
   },
   "dependencies": {

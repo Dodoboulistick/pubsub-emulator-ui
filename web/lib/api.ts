@@ -1,5 +1,10 @@
 // The requests that change something. Each one is sent once: a second try could publish a message twice.
-import type { PublishedDto, PublishRequest } from '../../shared/types.ts';
+import type {
+  CreatedDto,
+  CreateSubscriptionRequest,
+  PublishedDto,
+  PublishRequest,
+} from '../../shared/types.ts';
 import { useLive } from '../live.ts';
 
 export type ApiFailure = {
@@ -23,12 +28,21 @@ export function failureText(failure: ApiFailure, prefix: string): string {
   return failure.kind === 'unreachable' ? UNREACHABLE : UNANSWERED;
 }
 
-async function post<T>(path: string, body: unknown): Promise<ApiResult<T>> {
+/**
+ * The same for a create or a delete. A second try of those is safe (it can only find the thing already there,
+ * or already gone), so one that got no answer just says the server could not be reached.
+ */
+export function commandFailureText(failure: ApiFailure, prefix: string): string {
+  return failure.kind === 'rejected' ? `${prefix} ${failure.message}` : UNREACHABLE;
+}
+
+async function send<T>(method: 'POST' | 'DELETE', path: string, body?: unknown): Promise<ApiResult<T>> {
   try {
     const res = await fetch(path, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
+      method,
+      ...(body === undefined
+        ? {}
+        : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     if (!res.ok) {
@@ -36,7 +50,7 @@ async function post<T>(path: string, body: unknown): Promise<ApiResult<T>> {
       const message = (await res.text()).trim() || `The UI server answered ${res.status}.`;
       return { ok: false, failure: { kind: 'rejected', status: res.status, message } };
     }
-    return { ok: true, value: (await res.json()) as T };
+    return { ok: true, value: (res.status === 204 ? undefined : await res.json()) as T };
   } catch (e) {
     // A request that failed may still have arrived, unless the server was already known to be gone.
     const timedOut = e instanceof DOMException && e.name === 'TimeoutError';
@@ -47,10 +61,26 @@ async function post<T>(path: string, body: unknown): Promise<ApiResult<T>> {
 }
 
 export function publishMessage(topicId: string, request: PublishRequest): Promise<ApiResult<PublishedDto>> {
-  return post(`/api/topics/${encodeURIComponent(topicId)}/messages`, request);
+  return send('POST', `/api/topics/${encodeURIComponent(topicId)}/messages`, request);
 }
 
 /** Publishes a held message again. The server takes the bytes from its own memory, never from the page. */
 export function replayMessage(seq: number, messageId: string): Promise<ApiResult<PublishedDto>> {
-  return post(`/api/messages/${seq}/replay`, { messageId });
+  return send('POST', `/api/messages/${seq}/replay`, { messageId });
+}
+
+export function createTopic(name: string): Promise<ApiResult<CreatedDto>> {
+  return send('POST', '/api/topics', { name });
+}
+
+export function createSubscription(request: CreateSubscriptionRequest): Promise<ApiResult<CreatedDto>> {
+  return send('POST', '/api/subscriptions', request);
+}
+
+export function deleteTopic(topicId: string): Promise<ApiResult<void>> {
+  return send('DELETE', `/api/topics/${encodeURIComponent(topicId)}`);
+}
+
+export function deleteSubscription(id: string): Promise<ApiResult<void>> {
+  return send('DELETE', `/api/subscriptions/${encodeURIComponent(id)}`);
 }
