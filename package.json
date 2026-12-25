@@ -4,6 +4,13 @@
   "private": true,
   "type": "module",
   "description": "A light web UI to watch live traffic on the Google Cloud Pub/Sub emulator",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Dodoboulistick/pubsub-emulator-ui.git"
+  },
+  "homepage": "https://github.com/Dodoboulistick/pubsub-emulator-ui#readme",
+  "bugs": "https://github.com/Dodoboulistick/pubsub-emulator-ui/issues",
   "engines": {
     "node": ">=22.18"
   },
@@ -24,7 +31,7 @@
   "dependencies": {
     "@google-cloud/pubsub": "6.4.1",
     "@hono/node-server": "2.1.9",
-    "hono": "4.13.19"
+    "hono": "4.13.28"
   },
   "devDependencies": {
     "@base-ui/react": "1.9.0",
